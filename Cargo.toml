@@ -3,7 +3,7 @@ name = "rust-clock"
 version = "1.5.5"
 edition = "2021"
 description = "Analog clock desklet for Linux with alarms, timers, and tray controls"
-license = "MIT"
+license-file = "LICENSE"
 readme = "README.md"
 
 [dependencies]

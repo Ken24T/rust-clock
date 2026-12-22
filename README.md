@@ -214,4 +214,4 @@ User-facing and supporting documents now live under `docs/` unless they are part
 
 ## Licence
 
-MIT
+The original project material in this revision is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE). Third-party material keeps its own terms. Earlier revisions offered under MIT remain available on those terms. MIT is not an alternative licence offered for this revision.
