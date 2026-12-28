@@ -27,7 +27,7 @@ Rust Clock is still Linux-first, but the project is now being structured for a s
 
 - Linux on X11 is the reference implementation today
 - Linux applies X11 window hints to stay below other windows, skip the taskbar, skip the pager, and stay sticky across workspaces
-- Wayland runs without the X11-specific hinting, but dedicated layer-shell support is not implemented yet
+- On Wayland, the Linux user-local launcher selects XWayland when `DISPLAY` is set. Native Wayland lacks the X11 window controls.
 - Windows currently uses a simpler floating-widget model: transparent borderless main window, movable clock, and always-on-top control windows
 - Windows toast notifications are available through the platform layer
 - Windows tray support is available for focus, alarms panel, quick timers, and quit
@@ -59,15 +59,20 @@ For interactive review runs, prefer:
 bash ./scripts/run-dev-harness.sh
 ```
 
-That launcher stops only stale instances of this repo's `target/debug/rust-clock` binary before starting a fresh debug session. It does not touch the installed runtime in `~/.local/bin`.
+That launcher stops only stale instances of this repo's `target/debug/rust-clock` binary before starting a fresh debug session. It leaves the installed clock running.
 
-For a user-local install that also shows up reliably in desktop launchers, build the release binary and run:
+### Install or update on Linux
 
 ```bash
+cargo build --release
 ./scripts/install-linux-user-local.sh
 ```
 
-That install helper installs the desktop entry under `~/.local/share/applications` and writes absolute `Exec` and `TryExec` paths to `~/.local/bin/rust-clock`, which avoids launcher discovery issues on systems where `~/.local/bin` is not on the desktop session `PATH`.
+The installer puts the release in `~/.local/libexec/rust-clock/rust-clock` and installs the launcher at `~/.local/bin/rust-clock`. The application menu uses the launcher's absolute path for both `Exec` and `TryExec`. Use the same launcher in Startup Applications. If the clock is already running, choose **Quit** from its tray menu and reopen it to use the update.
+
+On a Wayland desktop with `DISPLAY` set, the launcher clears `WAYLAND_DISPLAY` and `WAYLAND_SOCKET` for Rust Clock so that saved placement and **Show Clock** work through XWayland. Without `DISPLAY`, the launcher keeps the native Wayland environment.
+
+Autostart remains optional. The installer redirects existing `rust-clock.desktop` startup entries that invoke the bare command or the private binary to the launcher. It preserves the startup delay and enabled state. Run `./scripts/test-install-linux-user-local.sh` to test installation and upgrades in a temporary home.
 
 ## Windows Installer
 

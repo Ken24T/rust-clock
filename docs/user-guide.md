@@ -13,6 +13,8 @@ You can use it as:
 
 ## Getting Started
 
+On Linux, open **Rust Clock** from the applications menu after [installing the user-local build](../README.md#install-or-update-on-linux). For automatic launch at login, select the same menu entry in Startup Applications. Updates preserve that choice.
+
 On Windows, install Rust Clock with the provided setup program.
 
 After installation, you can start it from:
@@ -224,6 +226,7 @@ Rust Clock can add a tray icon when the current platform session supports it.
 
 From the tray menu, you can:
 
+- choose `Show Clock` to restore a minimised clock at its saved position
 - open `Alarms & Timers`
 - start a quick timer
 - quit the app
@@ -302,4 +305,4 @@ Check that Rust Clock can write to your normal per-user configuration directory.
 
 ### Wayland Looks Different From X11
 
-That is normal for the current version. The X11-specific desktop placement features have not yet been replaced with full Wayland layer-shell support.
+On Wayland, start the clock from the applications menu or `~/.local/bin/rust-clock` to use XWayland when available. Running the release binary directly bypasses the launcher. On native Wayland, the desktop controls window placement and **Show Clock** may leave a minimised clock hidden.

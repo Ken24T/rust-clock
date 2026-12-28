@@ -67,6 +67,7 @@
     "staleProcessTarget": "target/debug/rust-clock",
     "protectedProcessTargets": [
       "~/.local/bin/rust-clock",
+      "~/.local/libexec/rust-clock/rust-clock",
       "/usr/local/bin/rust-clock"
     ]
   },
@@ -631,8 +632,12 @@
         ],
         "postDeployChecks": [
           "test -x ~/.local/bin/rust-clock",
+          "cmp installer/linux/rust-clock-launcher.sh ~/.local/bin/rust-clock",
+          "test -x ~/.local/libexec/rust-clock/rust-clock",
+          "cmp target/release/rust-clock ~/.local/libexec/rust-clock/rust-clock",
           "test -f ~/.local/share/applications/rust-clock.desktop",
-          "grep -q '^Exec=/home/.*/\\.local/bin/rust-clock$' ~/.local/share/applications/rust-clock.desktop || grep -q '^Exec='\"$HOME\"'/\\.local/bin/rust-clock$' ~/.local/share/applications/rust-clock.desktop"
+          "grep -Fxq \"TryExec=$HOME/.local/bin/rust-clock\" ~/.local/share/applications/rust-clock.desktop",
+          "grep -Fxq -e \"Exec=$HOME/.local/bin/rust-clock\" -e \"Exec=\\\"$HOME/.local/bin/rust-clock\\\"\" ~/.local/share/applications/rust-clock.desktop"
         ]
       },
       "windows-installer": {
