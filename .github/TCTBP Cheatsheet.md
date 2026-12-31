@@ -152,6 +152,15 @@ Purpose: Safely checkpoint and sync the active branch for machine handoff.
 
 Executable path: `node scripts/tctbp-run-handover.js`
 
+The runner commits the continuation before publishing the work branch.
+It then updates `.github/TCTBP_STATE.json` on `tctbp/handover-state` and
+checks the record against the final commit on origin. Use `--no-continuation`
+to reuse an already committed note. Both `--dry-run` and `--local-only`
+leave shared metadata untouched.
+
+Run `node --test scripts/test/handover.node.cjs` to exercise this workflow
+against disposable local Git remotes.
+
 ### `resume` / `resume please`
 
 Purpose: Restore a safe working baseline after switching machines.
@@ -203,6 +212,7 @@ Executable path: `node scripts/tctbp-run-abort.js --dry-run`
 When `handover` succeeds:
 
 - the current work branch has been safely reconciled with `origin`
+- the shared resume record identifies the verified final work branch commit
 - relevant tags have been pushed when needed
 - no implicit merge to staging or main was performed
 - code-loss safeguards were applied to any merge step
@@ -229,7 +239,8 @@ Review docs when the change touches:
 - `ship` may create local commit and tag state as part of the workflow
 - `checkpoint` creates a local-only non-release commit and grants no push approval
 - `publish` grants approval to push the current branch for that workflow only
-- `handover` grants approval to push the current branch and relevant tags for that workflow only
+- `handover` covers the current branch, its configured metadata branch
+  and relevant tags
 - `promote` grants approval to push the target branch after promotion for that workflow only
 - `deploy` grants approval to run the repo-defined deployment commands for that workflow only
 - `scaffold` creates a new project outside the current repo; no current-repo mutation

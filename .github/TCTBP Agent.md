@@ -120,7 +120,8 @@ Three long-lived environment branches:
 
 Important operating rules:
 
-- `commit`, `checkpoint`, `publish`, and `handover` operate on the **current branch** only.
+- Work stays on the current branch. A published handover also updates the
+  configured resume record in a separate metadata worktree.
 - Promotion is a **merge step**, not a deployment step.
 - `deploy` never merges `development` into `staging` and never merges `staging` into `main`.
 - `ship` is reserved for `main` so version tags remain production release markers.
@@ -272,11 +273,24 @@ Behaviour:
 2. **Stage and commit** — Preserve dirty work. If already clean, skip.
 3. **Verification** — Run gates appropriate to the change type. Skip heavy gates for docs/infra-only.
 4. **Docs impact** — Assess and record before committing.
-5. **Push** — Push the active branch. Push tags only when a SHIP occurred on `main`. Skip push for `handover local`.
-6. **Verify sync** — Confirm branch matches origin. Stop on discrepancy.
-7. **Summary** — Render the handover summary table as a standalone Markdown block, followed by a completion line naming the handed-over branch and commit.
+5. **Continuation** — Commit the note before resolving the final work commit.
+   A local handover stops here. A dry run only describes the plan.
+6. **Publish** — Publish the work branch and confirm its final commit on origin.
+7. **Shared metadata** — The runner updates the configured resume file in a
+   temporary detached worktree. It preserves other metadata and uses a
+   normal push. Existing worktrees stay untouched.
+8. **Verify** — Check both live origin refs and read the metadata at that
+   exact commit. Its branch and full commit must match the work branch tip.
+9. **Summary** — Report success only after verification. If the work branch
+   was published but metadata failed, report the partial result. Inspect
+   both refs before retrying with `--no-continuation` to reuse the saved note.
 
 Handover never merges into staging or main as part of the sync flow. Code-loss safeguards still apply to any merge step within handover.
+
+**Design review.** Keep the checkpoint, continuation and publication order
+visible in `tctbp-run-handover.js`. The separate `tctbp-handover-metadata.js`
+owns the detached worktree, shared record and remote checks so tests can
+exercise failures on either branch without touching the operator's checkout.
 
 ---
 

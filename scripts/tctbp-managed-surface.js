@@ -44,6 +44,7 @@ const RUNNER_FILES = [
   "tctbp-run-checkpoint.js",
   "tctbp-run-preflight.js",
   "tctbp-run-publish.js",
+  "tctbp-handover-metadata.js",
   "tctbp-run-handover.js",
   "tctbp-run-hotfix.js",
   "tctbp-run-resume.js",

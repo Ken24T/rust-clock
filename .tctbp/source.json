@@ -32,6 +32,7 @@
     "scripts/tctbp-core.js",
     "scripts/tctbp-gates.js",
     "scripts/tctbp-git-ops.js",
+    "scripts/tctbp-handover-metadata.js",
     "scripts/tctbp-json-output.js",
     "scripts/tctbp-managed-surface.js",
     "scripts/tctbp-output.js",

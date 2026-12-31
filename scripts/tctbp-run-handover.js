@@ -5,10 +5,8 @@ const {
   detectGitOperationState,
   fail,
   fetchOrigin,
-  formatSyncStatus,
   getCurrentBranch,
   getHeadCommit,
-  getShortRef,
   getWorkingTreeStatus,
   gitRemoteBranchExists,
   inspectBranchSyncState,
@@ -18,10 +16,14 @@ const {
   printSummaryTable,
   repoRoot,
   runCommand,
+  runGitCapture,
   runMutableGit,
-  runShellCommand,
-  summariseWorkingTree
+  runShellCommand
 } = require("./tctbp-core");
+
+const {
+  metadataSettings, prepareMetadata, publishMetadata, releaseInfo
+} = require("./tctbp-handover-metadata");
 
 const options = parseArgs(process.argv.slice(2));
 
@@ -50,6 +52,7 @@ async function main(config, cliOptions) {
   logItem("Branch", branch);
   logItem("Mode", cliOptions.localOnly ? "local-only" : cliOptions.dryRun ? "dry-run" : "live");
 
+  const settings = cliOptions.localOnly ? null : metadataSettings(config, branch);
   if (!cliOptions.localOnly) {
     runRuntimeAdvisory(config, cliOptions.dryRun);
     fetchOrigin(cliOptions.dryRun, true);
@@ -69,123 +72,99 @@ async function main(config, cliOptions) {
     }
   }
 
-  let originBefore = null;
-  let remoteExistsBefore = false;
-  let remoteExistsAfter = false;
-  let syncStateAfter = null;
-  let originAfter = null;
-
-  if (!cliOptions.localOnly) {
-    remoteExistsBefore = gitRemoteBranchExists(branch);
-    originBefore = remoteExistsBefore ? getShortRef(`refs/remotes/origin/${branch}`) : null;
-  }
-
-  const preHead = getHeadCommit(true);
-  const preWorkingTree = summariseWorkingTree(getWorkingTreeStatus());
-
-  let checkpointCreated = false;
-  if (!preWorkingTree.isClean) {
-    runCommand(
-      "node",
-      ["scripts/tctbp-run-checkpoint.js", ...(cliOptions.dryRun ? ["--dry-run"] : [])],
-      cliOptions.dryRun,
-      "Run checkpoint step during handover"
-    );
-    checkpointCreated = true;
+  const { dryRun, localOnly, noContinuation } = cliOptions;
+  const metadata = settings && !dryRun ? prepareMetadata(settings) : null;
+  if (getWorkingTreeStatus()) {
+    runCommand("node", ["scripts/tctbp-run-checkpoint.js"], dryRun, "Run checkpoint step during handover");
   } else {
     console.log("Working tree is already clean; checkpoint step skipped.");
   }
 
-  const postCheckpointHead = getHeadCommit(true);
-
-  if (!cliOptions.localOnly) {
-    runCommand(
-      "node",
-      ["scripts/tctbp-run-publish.js", ...(cliOptions.dryRun ? ["--dry-run"] : [])],
-      cliOptions.dryRun,
-      "Run publish step during handover"
-    );
-
-    remoteExistsAfter = cliOptions.dryRun ? remoteExistsBefore : gitRemoteBranchExists(branch);
-    syncStateAfter = cliOptions.dryRun
-      ? inspectBranchSyncState(branch, { remoteExists: remoteExistsBefore, localRef: "HEAD" })
-      : inspectBranchSyncState(branch, { remoteExists: remoteExistsAfter, localRef: "HEAD" });
-    originAfter = remoteExistsAfter ? getShortRef(`refs/remotes/origin/${branch}`) : null;
-
-    if (!cliOptions.dryRun && (!remoteExistsAfter || syncStateAfter.ahead > 0 || syncStateAfter.behind > 0 || syncStateAfter.diverged)) {
-      fail("Handover stopped because branch sync could not be verified after publication.");
+  if (dryRun) {
+    if (!noContinuation) console.log("[dry-run] Would create and commit the continuation note.");
+    if (!localOnly) console.log(`[dry-run] Would publish the final ${branch} commit.`);
+    if (settings) {
+      console.log(`[dry-run] Would update ${settings.branch}:${settings.file} and verify both live refs.`);
     }
-  } else {
-    console.log("Local-only mode: skipping publish step.");
+    console.log("Handover plan complete. No changes made.");
+    return;
   }
 
-  const finalHead = getHeadCommit(true);
-  const finalWorkingTree = summariseWorkingTree(getWorkingTreeStatus());
+  // One publication, after every local commit, including the continuation.
+  const beforeNote = getHeadCommit();
+  assertCheckout(branch, beforeNote);
+  if (!noContinuation) {
+    writeContinuationNote(config, cliOptions, branch, beforeNote, metadata);
+  }
+  const commit = getHeadCommit();
+  assertCheckout(branch, commit);
+  if (localOnly) {
+    console.log(`Local handover complete for ${branch} at ${commit}. No remote changes.`);
+    return;
+  }
 
-  // ── Continuation note ─────────────────────────────────────────────────
+  const target = { branch, commit, ...releaseInfo(config, commit) };
+  runCommand("node", ["scripts/tctbp-run-publish.js"], false, "Publish final handover commit");
+  assertCheckout(branch, commit);
+  if (runGitCapture(["rev-parse", `refs/remotes/origin/${branch}`], "Verify published branch") !== commit) {
+    fail(`Handover stopped because origin/${branch} differs from ${commit}.`);
+  }
 
-  const continuationWritten = await writeContinuationNote(config, cliOptions, branch, finalHead);
-
-  printSummaryTable([
-    {
-      origin: originBefore || "n/a",
-      local: `${branch} @ ${preHead}`,
-      status: "Start state",
-      actions: preWorkingTree.isClean ? "Working tree was clean." : "Working tree had local changes."
-    },
-    {
-      origin: "n/a",
-      local: checkpointCreated ? `${preHead} -> ${postCheckpointHead}` : "no checkpoint needed",
-      status: "Checkpoint step",
-      actions: checkpointCreated ? "Local checkpoint created." : "Skipped because working tree was already clean."
-    },
-    ...(cliOptions.localOnly ? [{
-      origin: "n/a",
-      local: `${branch} @ ${finalHead}`,
-      status: "Publish step",
-      actions: "Skipped — local-only mode. No remote interaction."
-    }] : [{
-      origin: `${originBefore || "n/a"} -> ${originAfter || "n/a"}`,
-      local: `${branch} @ ${finalHead}`,
-      status: `Upstream sync: ${syncStateAfter ? formatSyncStatus(syncStateAfter, remoteExistsAfter) : "n/a"}`,
-      actions: cliOptions.dryRun ? "Dry run only; no remote update occurred." : "Branch publication and sync verification completed."
-    }]),
-    {
-      origin: "n/a",
-      local: finalWorkingTree.summary,
-      status: "Final baseline",
-      actions: finalWorkingTree.isClean
-        ? (continuationWritten ? "Ready to resume. Continuation note saved." : "Ready to resume.")
-        : "Resolve local changes before relying on handover baseline."
+  let shared;
+  if (metadata) {
+    try {
+      shared = publishMetadata(metadata, target);
+    } catch (error) {
+      throw new Error(
+        `Handover incomplete after publishing ${branch} at ${commit}. ` +
+        `Could not verify ${metadata.branch}. ${error.message}`
+      );
     }
-  ]);
+  }
+  assertCheckout(branch, commit);
+  printHandoverSummary(target, shared, noContinuation);
+}
 
-  console.log(`Handover ${cliOptions.dryRun ? "plan" : "workflow"} complete for ${branch} at ${finalHead}.`);
-  if (continuationWritten) {
-    console.log(`Continuation note saved. Use "resume" or "orient" when you return to this repo.`);
+function assertCheckout(branch, commit) {
+  if (getCurrentBranch() !== branch || getHeadCommit() !== commit ||
+      detectGitOperationState().length || getWorkingTreeStatus()) {
+    fail(`Handover stopped. Expected a clean ${branch} at ${commit}.`);
   }
 }
 
-async function writeContinuationNote(_config, cliOptions, branch, commit) {
-  if (cliOptions.dryRun) {
-    console.log("[dry-run] Would write a fully automated continuation file from git context.");
-    return false;
-  }
+function printHandoverSummary({ branch, commit, version, tag }, shared, noContinuation) {
+  printSummaryTable([
+    {
+      origin: `origin/${branch}`, local: `${branch} @ ${commit}`, status: "In sync",
+      actions: noContinuation ? "Used existing HEAD." : "Included continuation note."
+    },
+    {
+      origin: tag || "n/a", local: version, status: "Last release tag", actions: "Unchanged."
+    },
+    {
+      origin: shared ? `origin/${shared.branch}` : "n/a", local: shared?.tip || "n/a",
+      status: "Metadata branch", actions: shared ? (shared.changed ? "Published." : "Already current.") : "Disabled."
+    },
+    {
+      origin: shared?.file || "n/a", local: shared ? commit : "n/a",
+      status: "Resume target", actions: shared ? `Verified against live origin/${branch}.` : "Disabled."
+    },
+    {
+      origin: `origin/${branch}`, local: "clean", status: "Final baseline", actions: "Handover verified."
+    }
+  ]);
+  console.log(`Handover workflow complete for ${branch} at ${commit}.`);
+}
 
-  if (cliOptions.noContinuation) {
-    return false;
-  }
-
+function writeContinuationNote(config, cliOptions, branch, commit, metadata) {
   const fs = require("fs");
   const path = require("path");
-  const { spawnSync } = require("child_process");
-
   // ── Gather git context ────────────────────────────────────────────────
 
-  const sessionStartRef = resolveSessionStartRef();
+  const sessionStartRef = resolveSessionStartRef(metadata?.previous, branch);
 
   const gitLog = runGitCaptureSilent(
-    ["log", "--oneline", "--decorate", `${sessionStartRef}..HEAD`],
+    ["log", "--oneline", "--no-decorate", `${sessionStartRef}..HEAD`],
     repoRoot
   );
   const commitList = gitLog
@@ -193,67 +172,21 @@ async function writeContinuationNote(_config, cliOptions, branch, commit) {
     .map((l) => l.trim())
     .filter((l) => l.length > 0);
 
-  const fileDiff = runGitCaptureSilent(
-    ["diff", "--stat", `${sessionStartRef}..HEAD`],
+  // --stat scales its bars to the terminal width. Use actual counts and full paths.
+  const changes = runGitCaptureSilent(
+    ["diff", "--numstat", "-z", "--no-renames", `${sessionStartRef}..HEAD`],
     repoRoot
-  );
-
-  const untrackedFiles = runGitCaptureSilent(
-    ["ls-files", "--others", "--exclude-standard"],
-    repoRoot
-  );
-
-  const workingTree = runGitCaptureSilent(
-    ["status", "--porcelain"],
-    repoRoot
-  );
-
-  // ── Analyze changes ──────────────────────────────────────────────────
-
-  // Count new vs modified files
-  const newFiles = [];
-  const modifiedFiles = [];
-  const diffLines = fileDiff.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
-
-  for (const line of diffLines) {
-    const parts = line.split("|");
-    if (parts.length < 2) continue;
-    const filePath = parts[0].trim();
-    const stat = parts[1].trim();
-    // git diff --stat: new files show only additions, modified show both
-    if (stat.includes("+") && !stat.includes("-")) {
-      newFiles.push({ path: filePath, stat });
-    } else {
-      modifiedFiles.push({ path: filePath, stat });
-    }
-  }
-
-  // Net line delta
-  let totalAdded = 0;
-  let totalRemoved = 0;
-  for (const line of diffLines) {
-    const parts = line.split("|");
-    if (parts.length < 2) continue;
-    const stat = parts[1].trim();
-    const addMatch = stat.match(/(\d+)\s*\+/);
-    const delMatch = stat.match(/(\d+)\s*\-/);
-    if (addMatch) totalAdded += parseInt(addMatch[1], 10);
-    if (delMatch) totalRemoved += parseInt(delMatch[1], 10);
-  }
+  ).split("\0").filter(Boolean).map(entry => {
+    const [added, removed, ...name] = entry.split("\t");
+    const file = name.join("\t").replace(/[\r\n\t]/g, " ").replaceAll("|", "\\|");
+    return { file, added, removed };
+  });
 
   // Extract meaningful commit messages (non-checkpoint, non-handover)
   const meaningfulCommits = commitList.filter((c) => {
     const msg = c.slice(c.indexOf(" ") + 1).toLowerCase();
     return !msg.startsWith("checkpoint:") && !msg.startsWith("handover:");
   });
-
-  // Categorize files by directory
-  const byDir = {};
-  for (const f of [...newFiles, ...modifiedFiles]) {
-    const dir = f.path.includes("/") ? f.path.split("/")[0] : "(root)";
-    if (!byDir[dir]) byDir[dir] = [];
-    byDir[dir].push(f.path);
-  }
 
   // ── Assemble document ─────────────────────────────────────────────────
 
@@ -262,164 +195,110 @@ async function writeContinuationNote(_config, cliOptions, branch, commit) {
   const continuationDir = path.join(repoRoot, ".tctbp", "continuation");
   fs.mkdirSync(continuationDir, { recursive: true });
 
-  const fileName = `${timestamp}-handover.md`;
+  let fileName = `${timestamp}-handover.md`;
+  for (let counter = 1; fs.existsSync(path.join(continuationDir, fileName)); counter++) {
+    fileName = `${timestamp}-handover-${counter}.md`;
+  }
   const filePath = path.join(continuationDir, fileName);
 
   // Files touched table
-  let filesTable = "_No files changed this session._";
-  if (diffLines.length > 0) {
-    filesTable = "| File | Change |\n|------|--------|\n";
-    for (const line of diffLines) {
-      const parts = line.split("|");
-      if (parts.length >= 2) {
-        filesTable += `| \`${parts[0].trim()}\` | ${parts[1].trim()} |\n`;
-      }
+  let filesTable = "No files changed this session.";
+  if (changes.length > 0) {
+    filesTable = "| File | Change |\n| --- | --- |\n";
+    for (const { file, added, removed } of changes) {
+      const stat = added === "-" ? "Binary" : `+${added} −${removed}`;
+      filesTable += `| \`${file}\` | ${stat} |\n`;
     }
   }
 
   // Checkpoint log (compact)
-  let checkpoints = "_No commits this session._";
+  let checkpoints = "No commits this session.";
   if (commitList.length > 0) {
-    checkpoints = "| Commit | Message |\n|--------|--------|\n";
+    checkpoints = "| Commit | Message |\n| --- | --- |\n";
     for (const c of commitList) {
       const firstSpace = c.indexOf(" ");
       const sha = firstSpace > 0 ? c.slice(0, firstSpace) : c;
       const msg = firstSpace > 0 ? c.slice(firstSpace + 1) : "";
-      checkpoints += `| \`${sha}\` | ${msg} |\n`;
+      checkpoints += `| \`${sha}\` | ${msg.replaceAll("|", "\\|")} |\n`;
     }
   }
-
-  // Directory breakdown
-  let dirSummary = "";
-  if (Object.keys(byDir).length > 0) {
-    dirSummary = "| Directory | Files |\n|-----------|------|\n";
-    for (const [dir, files] of Object.entries(byDir).sort()) {
-      dirSummary += `| \`${dir}/\` | ${files.length} |\n`;
-    }
-  }
-
-  // Build summary section — use copilot note if provided, else auto-generated
-  const netDelta = totalAdded - totalRemoved;
-  const deltaLabel = netDelta >= 0 ? `+${netDelta}` : `${netDelta}`;
-  const netDeltaLine = netDelta !== 0
-    ? `Net change: ${deltaLabel} lines (+${totalAdded} added, −${totalRemoved} removed).`
-    : "No net line change.";
-  const meaningfulLine = meaningfulCommits.length > 0
-    ? `${meaningfulCommits.length} meaningful commit(s) — checkpoint commits excluded.`
-    : "";
 
   // Resolve note: --note takes priority, then --note-file, then auto-generate
   let copilotNote = cliOptions.note || "";
   if (!copilotNote.trim() && cliOptions.noteFile) {
-    try {
-      copilotNote = fs.readFileSync(cliOptions.noteFile, "utf8").trim();
-      if (copilotNote) {
-        console.log(`Session note loaded from ${cliOptions.noteFile}`);
-      }
-    } catch (e) {
-      console.log(`⚠️  Could not read --note-file ${cliOptions.noteFile}: ${e.message}`);
-    }
+    copilotNote = fs.readFileSync(cliOptions.noteFile, "utf8").trim();
+    console.log(`Session note loaded from ${cliOptions.noteFile}`);
   }
 
   const summarySection = copilotNote.trim()
     ? copilotNote.trim()
-    : buildAutoSummary(
-        commitList,
-        meaningfulCommits,
-        diffLines,
-        newFiles,
-        modifiedFiles,
-        totalAdded,
-        totalRemoved,
-        netDelta,
-        deltaLabel,
-        netDeltaLine,
-        meaningfulLine,
-        byDir,
-        dirSummary,
-        sessionStartRef
-      );
-
-  const treeStatus = workingTree.trim()
-    ? `\`\`\`\n${workingTree}\n\`\`\``
-    : "clean";
+    : buildAutoSummary(commitList, meaningfulCommits, changes, sessionStartRef);
 
   const content = [
     `# Handover Continuation — ${dateStr.slice(0, 10)}`,
     "",
-    `*Auto-generated by TCTBP handover on ${dateStr}*`,
+    `Generated by TCTBP handover on ${dateStr} UTC.`,
     "",
     "## Session Summary",
     "",
-    summarySection,
+    summarySection.trimEnd(),
+    "",
     "## Files Touched",
     "",
-    filesTable,
+    filesTable.trimEnd(),
     "",
     "## Checkpoint Log",
     "",
-    checkpoints,
+    checkpoints.trimEnd(),
     "",
     "## Branch & Commit Context",
     "",
     `- **Branch:** ${branch}`,
-    `- **Last commit:** ${commit}`,
-    `- **Working tree:** ${treeStatus}`,
-    `- **Session range:** ${sessionStartRef}..HEAD`,
-    "",
-    "---",
-    "",
-    `*Generated by TCTBP handover on ${dateStr}*`,
+    `- **Last commit:** ${commit} (before this note)`,
+    "- **Working tree:** clean",
+    `- **Session range:** ${sessionStartRef}..${commit.slice(0, 12)}`,
     ""
   ].join("\n");
 
-  fs.writeFileSync(filePath, content, "utf8");
+  fs.writeFileSync(filePath, content, { flag: "wx" });
 
   console.log(`\nContinuation file: .tctbp/continuation/${fileName}`);
-  console.log(`Auto-generated from git: ${commitList.length} commits, ${diffLines.length} files`);
+  console.log(`Auto-generated from git: ${commitList.length} commits, ${changes.length} files`);
 
   // Prune old continuation files, keeping the most recent N
-  const maxFiles = (_config && _config.handover && typeof _config.handover.maxContinuationFiles === "number")
-    ? _config.handover.maxContinuationFiles
-    : 5;
-  pruneContinuationFiles(continuationDir, maxFiles);
+  const maxFiles = Math.max(1, config.handover?.maxContinuationFiles ?? 5);
+  pruneContinuationFiles(continuationDir, maxFiles, fileName);
 
-  // Stage, commit, and push (skip push for local-only)
-  spawnSync("git", ["add", ".tctbp/continuation/"], { cwd: repoRoot, stdio: "inherit" });
-  const commitResult = spawnSync("git", ["commit", "-m", "handover: continuation note"], { cwd: repoRoot, stdio: "inherit" });
-
-  if (commitResult.status === 0) {
-    if (cliOptions.localOnly) {
-      console.log("Committed (local-only — not pushed).");
-    } else {
-      spawnSync("git", ["push", "origin", branch], { cwd: repoRoot, stdio: "inherit" });
-      console.log("Committed and pushed.");
-    }
+  const directory = ".tctbp/continuation/";
+  runMutableGit(["add", "--", directory], false, "Stage the continuation note");
+  runMutableGit(["commit", "-m", "handover: continuation note", "--", directory], false, "Commit the continuation note");
+  const parent = runGitCapture(["rev-parse", "HEAD^"], "Resolve continuation parent");
+  const saved = runGitCapture(["show", `HEAD:${directory}${fileName}`], "Verify committed continuation");
+  if (parent !== commit || saved !== content.trim()) {
+    fail("Handover stopped because the continuation commit could not be verified.");
   }
-
-  return true;
 }
 
 /**
  * Prune old continuation files, keeping only the most recent `maxFiles`.
  * Files are sorted by name (timestamped), so oldest sort first.
  */
-function pruneContinuationFiles(continuationDir, maxFiles) {
+function pruneContinuationFiles(continuationDir, maxFiles, currentFile) {
   const fs = require("fs");
   const path = require("path");
 
   let files = [];
   try {
     files = fs.readdirSync(continuationDir)
-      .filter((name) => name.endsWith(".md"))
+      .filter((name) => name.endsWith(".md") && name !== currentFile)
       .sort();
   } catch (_) {
     return; // directory doesn't exist yet
   }
 
-  if (files.length <= maxFiles) return;
+  if (files.length < maxFiles) return;
 
-  const toDelete = files.slice(0, files.length - maxFiles);
+  const toDelete = files.slice(0, files.length - maxFiles + 1);
 
   for (const name of toDelete) {
     const filePath = path.join(continuationDir, name);
@@ -440,79 +319,39 @@ function pruneContinuationFiles(continuationDir, maxFiles) {
  * Build an auto-generated summary from git context when no --note is provided.
  * Uses meaningful commit messages as the primary narrative content.
  */
-function buildAutoSummary(
-  commitList,
-  meaningfulCommits,
-  diffLines,
-  newFiles,
-  modifiedFiles,
-  totalAdded,
-  totalRemoved,
-  netDelta,
-  deltaLabel,
-  netDeltaLine,
-  meaningfulLine,
-  byDir,
-  dirSummary,
-  sessionStartRef
-) {
-  const parts = [];
+function buildAutoSummary(commitList, meaningfulCommits, changes, sessionStartRef) {
+  if (!commitList.length) return "No commits in this session range.";
 
-  // Header noting this is auto-generated
-  parts.push("*Auto-generated from git context — no Copilot narrative was provided.*");
-  parts.push("");
+  const parts = ["Generated from the Git history.", "", "### Work done this session", ""];
+  for (const entry of meaningfulCommits.length ? meaningfulCommits : commitList) {
+    parts.push(`- ${entry.slice(entry.indexOf(" ") + 1)}`);
+  }
 
-  // Use meaningful commit messages as the work summary
-  if (meaningfulCommits.length > 0) {
-    parts.push("**Work done this session:**");
-    parts.push("");
-    for (const c of meaningfulCommits) {
-      const firstSpace = c.indexOf(" ");
-      const msg = firstSpace > 0 ? c.slice(firstSpace + 1).trim() : c.trim();
-      parts.push(`- ${msg}`);
+  const directories = new Map();
+  let added = 0;
+  let removed = 0;
+  for (const change of changes) {
+    const dir = change.file.includes("/") ? change.file.split("/")[0] + "/" : "(root)";
+    directories.set(dir, (directories.get(dir) || 0) + 1);
+    if (change.added !== "-") {
+      added += Number(change.added);
+      removed += Number(change.removed);
     }
-    parts.push("");
-  } else if (commitList.length > 0) {
-    parts.push("**Work done this session:**");
-    parts.push("");
-    for (const c of commitList) {
-      const firstSpace = c.indexOf(" ");
-      const msg = firstSpace > 0 ? c.slice(firstSpace + 1).trim() : c.trim();
-      parts.push(`- ${msg}`);
-    }
-    parts.push("");
-  } else {
-    parts.push("_No commits in this session range._");
-    parts.push("");
   }
-
-  // Stats footer
-  const stats = [];
-  if (commitList.length > 0) {
-    stats.push(`${commitList.length} commit(s) across ${diffLines.length} file(s) since ${sessionStartRef}.`);
+  parts.push("", `${commitList.length} commit(s) across ${changes.length} file(s) since \`${sessionStartRef}\`.`,
+    `Text changes added ${added} lines and removed ${removed}.`);
+  if (directories.size) {
+    parts.push("", "### By Directory", "", "| Directory | Files |", "| --- | --- |");
+    for (const [dir, count] of [...directories].sort()) parts.push(`| \`${dir}\` | ${count} |`);
   }
-  if (newFiles.length > 0 || modifiedFiles.length > 0) {
-    stats.push(`${newFiles.length} new, ${modifiedFiles.length} modified.`);
-  }
-  if (netDelta !== 0) {
-    stats.push(`${netDeltaLine}`);
-  }
-  if (stats.length > 0) {
-    parts.push(stats.join(" "));
-  }
-
-  // Directory breakdown
-  if (Object.keys(byDir).length > 0) {
-    parts.push("");
-    parts.push("### By Directory");
-    parts.push("");
-    parts.push(dirSummary);
-  }
-
   return parts.join("\n");
 }
 
-function resolveSessionStartRef() {
+function resolveSessionStartRef(previous, branch) {
+  if (previous?.branch === branch && /^[a-f0-9]{40,64}$/.test(previous.commit)) {
+    const base = runGitCaptureSilent(["merge-base", previous.commit, "HEAD"], repoRoot);
+    if (base === previous.commit) return base;
+  }
   // Try the last shipped tag first, then HEAD~20, then the root commit.
   const { spawnSync } = require("child_process");
   const tagResult = spawnSync("git", ["describe", "--tags", "--abbrev=0"], {
@@ -559,7 +398,8 @@ function parseArgs(argv) {
     noteFile: null
   };
 
-  for (const arg of argv) {
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     if (arg === "--dry-run") {
       parsed.dryRun = true;
       continue;
@@ -580,21 +420,17 @@ function parseArgs(argv) {
       continue;
     }
 
-    if (arg === "--note") {
-      // --note consumes all remaining args as the note text
-      const remaining = argv.slice(argv.indexOf(arg) + 1);
-      parsed.note = remaining.join(" ");
-      break;
-    }
-
-    if (arg === "--note-file") {
-      const idx = argv.indexOf(arg);
-      if (idx + 1 >= argv.length) {
-        fail("--note-file requires a path argument.");
+    if (arg === "--note" || arg === "--note-file") {
+      if (!argv[i + 1] || argv[i + 1].startsWith("--")) {
+        fail(`${arg} requires a value.`);
       }
-      parsed.noteFile = argv[idx + 1];
-      // skip the next arg (the path)
-      argv.splice(idx, 1);
+      if (arg === "--note-file") {
+        parsed.noteFile = argv[++i];
+      } else {
+        const start = ++i;
+        while (argv[i + 1] && !argv[i + 1].startsWith("--")) i++;
+        parsed.note = argv.slice(start, i + 1).join(" ");
+      }
       continue;
     }
 
