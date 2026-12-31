@@ -1247,7 +1247,7 @@ mod tests {
     fn timer_from_now_creates_future_target() {
         let alarm = Alarm::new("Test", AlarmKind::from_now(300), AlertAction::Both);
         let diff = (alarm.kind.target() - Local::now()).num_seconds();
-        assert!(diff >= 298 && diff <= 302, "diff was {diff}");
+        assert!((298..=302).contains(&diff), "diff was {diff}");
     }
 
     #[test]
@@ -1321,7 +1321,7 @@ mod tests {
         assert!(!alarm.is_paused());
 
         let remaining = (alarm.kind.target() - resumed_at).num_seconds();
-        assert!(remaining >= 479 && remaining <= 481);
+        assert!((479..=481).contains(&remaining));
     }
 
     #[test]
@@ -1341,7 +1341,7 @@ mod tests {
         assert!(alarm.resume_from_pause(resumed_at));
 
         let remaining = (alarm.kind.target() - resumed_at).num_seconds();
-        assert!(remaining >= 239 && remaining <= 241);
+        assert!((239..=241).contains(&remaining));
     }
 
     #[test]
@@ -1424,7 +1424,7 @@ mod tests {
 
         let remaining = (alarm.kind.target() - resumed_at).num_seconds();
         assert!(
-            remaining >= 479 && remaining <= 481,
+            (479..=481).contains(&remaining),
             "remaining was {remaining}"
         );
         assert!(!alarm.fired);
@@ -1448,7 +1448,7 @@ mod tests {
 
         let remaining = (persisted.kind.target() - resumed_at).num_seconds();
         assert!(
-            remaining >= 479 && remaining <= 481,
+            (479..=481).contains(&remaining),
             "remaining was {remaining}"
         );
         assert!(!persisted.fired);
@@ -1471,7 +1471,7 @@ mod tests {
 
         let remaining = (alarm.kind.target() - resumed_at).num_seconds();
         assert!(
-            remaining >= 239 && remaining <= 241,
+            (239..=241).contains(&remaining),
             "remaining was {remaining}"
         );
         assert!(!alarm.fired);
@@ -1495,7 +1495,7 @@ mod tests {
 
         let remaining = (persisted.kind.target() - resumed_at).num_seconds();
         assert!(
-            remaining >= 239 && remaining <= 241,
+            (239..=241).contains(&remaining),
             "remaining was {remaining}"
         );
         assert!(!persisted.fired);

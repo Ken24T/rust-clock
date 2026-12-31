@@ -386,6 +386,15 @@ fn apply_xprop_window_hints(
     Ok(())
 }
 
+fn intern_atom(
+    conn: &x11rb::rust_connection::RustConnection,
+    name: &[u8],
+) -> Result<u32, Box<dyn std::error::Error>> {
+    use x11rb::protocol::xproto::ConnectionExt as _;
+
+    Ok(conn.intern_atom(false, name)?.reply()?.atom)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{distance_sq_to_work_area, point_in_work_area, select_work_area};
@@ -442,13 +451,4 @@ mod tests {
                 < distance_sq_to_work_area(work_areas[1], gap_point.0, gap_point.1)
         );
     }
-}
-
-fn intern_atom(
-    conn: &x11rb::rust_connection::RustConnection,
-    name: &[u8],
-) -> Result<u32, Box<dyn std::error::Error>> {
-    use x11rb::protocol::xproto::ConnectionExt as _;
-
-    Ok(conn.intern_atom(false, name)?.reply()?.atom)
 }

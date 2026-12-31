@@ -73,6 +73,8 @@ mod tests {
     #[test]
     fn icon_contains_non_transparent_pixels() {
         let rgba = clock_face_icon_rgba(CLOCK_FACE_ICON_SIZE);
-        assert!(rgba.chunks_exact(4).any(|pixel| pixel[3] > 0));
+        let (pixels, remainder) = rgba.as_chunks::<4>();
+        assert!(remainder.is_empty());
+        assert!(pixels.iter().any(|pixel| pixel[3] > 0));
     }
 }

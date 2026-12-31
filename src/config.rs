@@ -364,12 +364,14 @@ mod tests {
 
     #[test]
     fn saved_monitor_corner_survives_a_config_round_trip() {
-        let mut config = AppConfig::default();
-        config.monitor_placement = Some(MonitorPlacement {
-            monitor: "DP-4".into(),
-            right: 12,
-            top: 12,
-        });
+        let config = AppConfig {
+            monitor_placement: Some(MonitorPlacement {
+                monitor: "DP-4".into(),
+                right: 12,
+                top: 12,
+            }),
+            ..AppConfig::default()
+        };
         let serialised = toml::to_string_pretty(&config).expect("serialise monitor placement");
         let restored: AppConfig = toml::from_str(&serialised).expect("restore monitor placement");
         assert_eq!(restored.monitor_placement, config.monitor_placement);
@@ -377,8 +379,10 @@ mod tests {
 
     #[test]
     fn resolved_theme_uses_name_when_no_config() {
-        let mut config = AppConfig::default();
-        config.theme = "dark".to_string();
+        let config = AppConfig {
+            theme: "dark".into(),
+            ..AppConfig::default()
+        };
         let theme = config.resolved_theme();
         // Dark theme has a dark face (low red channel)
         assert!(theme.face_colour.0[0] < 0.2);
@@ -387,11 +391,14 @@ mod tests {
     #[test]
     fn resolved_theme_prefers_explicit_config() {
         use crate::theme::Colour;
-        let mut config = AppConfig::default();
-        config.theme = "dark".to_string();
-        let mut custom = ThemeConfig::classic();
-        custom.face_colour = Colour::new(0.5, 0.5, 0.5, 1.0);
-        config.theme_config = Some(custom);
+        let config = AppConfig {
+            theme: "dark".into(),
+            theme_config: Some(ThemeConfig {
+                face_colour: Colour::new(0.5, 0.5, 0.5, 1.0),
+                ..ThemeConfig::classic()
+            }),
+            ..AppConfig::default()
+        };
         let theme = config.resolved_theme();
         assert!((theme.face_colour.0[0] - 0.5).abs() < 0.01);
     }
@@ -408,9 +415,11 @@ mod tests {
 
     #[test]
     fn resolved_clock_theme_applies_global_opacity() {
-        let mut config = AppConfig::default();
-        config.theme = "dark".to_string();
-        config.opacity_percent = 50;
+        let config = AppConfig {
+            theme: "dark".into(),
+            opacity_percent: 50,
+            ..AppConfig::default()
+        };
 
         let theme = config.resolved_clock_theme();
 
