@@ -1,6 +1,6 @@
 use iced::{window, Task};
 
-use crate::tray::{SystemTrayHandle, TrayCommand};
+use crate::tray::SystemTray;
 
 use super::{PlatformCapabilities, WorkArea};
 
@@ -23,7 +23,7 @@ pub fn send_notification(summary: &str, body: &str) {
     eprintln!("Notifications are not implemented on this platform");
 }
 
-pub fn start_system_tray() -> Option<(SystemTrayHandle, std::sync::mpsc::Receiver<TrayCommand>)> {
+pub fn start_system_tray() -> Option<SystemTray> {
     None
 }
 

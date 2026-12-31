@@ -1,3 +1,14 @@
+use iced::futures::channel::mpsc::UnboundedReceiver;
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use iced::futures::channel::mpsc::{unbounded, UnboundedSender};
+
+/// The app retains the native handle and gives the receiver to one Iced task.
+pub struct SystemTray {
+    pub handle: SystemTrayHandle,
+    pub commands: UnboundedReceiver<TrayCommand>,
+}
+
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayCommand {
@@ -18,11 +29,9 @@ const QUICK_TIMER_PRESETS: &[(u64, &str)] = &[
 
 #[cfg(target_os = "linux")]
 mod linux {
-    use std::sync::mpsc::{self, Receiver, Sender};
-
     use ksni::blocking::{Handle, TrayMethods};
 
-    use super::{TrayCommand, QUICK_TIMER_PRESETS};
+    use super::{unbounded, SystemTray, TrayCommand, UnboundedSender, QUICK_TIMER_PRESETS};
 
     pub struct SystemTrayHandle {
         handle: Handle<ClockTray>,
@@ -34,14 +43,16 @@ mod linux {
         }
     }
 
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-    pub fn start_system_tray() -> Option<(SystemTrayHandle, Receiver<TrayCommand>)> {
-        let (command_sender, command_receiver) = mpsc::channel();
+    pub fn start_system_tray() -> Option<SystemTray> {
+        let (command_sender, commands) = unbounded();
 
         let tray = ClockTray { command_sender };
 
         match tray.assume_sni_available(true).spawn() {
-            Ok(handle) => Some((SystemTrayHandle { handle }, command_receiver)),
+            Ok(handle) => Some(SystemTray {
+                handle: SystemTrayHandle { handle },
+                commands,
+            }),
             Err(error) => {
                 eprintln!("Failed to start system tray icon: {error}");
                 None
@@ -50,7 +61,7 @@ mod linux {
     }
 
     struct ClockTray {
-        command_sender: Sender<TrayCommand>,
+        command_sender: UnboundedSender<TrayCommand>,
     }
 
     impl ksni::Tray for ClockTray {
@@ -75,7 +86,7 @@ mod linux {
         }
 
         fn activate(&mut self, _x: i32, _y: i32) {
-            let _ = self.command_sender.send(TrayCommand::FocusClock);
+            let _ = self.command_sender.unbounded_send(TrayCommand::FocusClock);
         }
 
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
@@ -88,7 +99,9 @@ mod linux {
                         label: (*label).into(),
                         icon_name: "alarm-symbolic".into(),
                         activate: Box::new(move |tray: &mut Self| {
-                            let _ = tray.command_sender.send(TrayCommand::AddQuickTimer(*secs));
+                            let _ = tray
+                                .command_sender
+                                .unbounded_send(TrayCommand::AddQuickTimer(*secs));
                         }),
                         ..Default::default()
                     }
@@ -101,7 +114,7 @@ mod linux {
                     label: "Show Clock".into(),
                     icon_name: "appointment-soon-symbolic".into(),
                     activate: Box::new(|tray: &mut Self| {
-                        let _ = tray.command_sender.send(TrayCommand::FocusClock);
+                        let _ = tray.command_sender.unbounded_send(TrayCommand::FocusClock);
                     }),
                     ..Default::default()
                 }
@@ -110,7 +123,9 @@ mod linux {
                     label: "Alarms & Timers".into(),
                     icon_name: "alarm-symbolic".into(),
                     activate: Box::new(|tray: &mut Self| {
-                        let _ = tray.command_sender.send(TrayCommand::ShowAlarmPanel);
+                        let _ = tray
+                            .command_sender
+                            .unbounded_send(TrayCommand::ShowAlarmPanel);
                     }),
                     ..Default::default()
                 }
@@ -127,7 +142,7 @@ mod linux {
                         label: "Quit".into(),
                         icon_name: "application-exit".into(),
                         activate: Box::new(|tray: &mut Self| {
-                            let _ = tray.command_sender.send(TrayCommand::Quit);
+                            let _ = tray.command_sender.unbounded_send(TrayCommand::Quit);
                         }),
                         ..Default::default()
                     }
@@ -144,7 +159,7 @@ mod linux {
 
 #[cfg(target_os = "windows")]
 mod windows {
-    use std::sync::mpsc::{self, Receiver};
+    use std::sync::mpsc;
 
     use tray_icon::{
         menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu},
@@ -160,7 +175,7 @@ mod windows {
 
     use crate::app_icon;
 
-    use super::{TrayCommand, QUICK_TIMER_PRESETS};
+    use super::{unbounded, SystemTray, TrayCommand, UnboundedSender, QUICK_TIMER_PRESETS};
 
     const MENU_ID_SHOW_CLOCK: &str = "show-clock";
     const MENU_ID_SHOW_ALARMS: &str = "show-alarms";
@@ -183,8 +198,8 @@ mod windows {
         }
     }
 
-    pub fn start_system_tray() -> Option<(SystemTrayHandle, Receiver<TrayCommand>)> {
-        let (command_sender, command_receiver) = mpsc::channel();
+    pub fn start_system_tray() -> Option<SystemTray> {
+        let (command_sender, commands) = unbounded();
         let (startup_sender, startup_receiver) = mpsc::sync_channel(1);
 
         let join_handle = std::thread::spawn(move || {
@@ -194,13 +209,13 @@ mod windows {
         });
 
         match startup_receiver.recv() {
-            Ok(Ok(thread_id)) => Some((
-                SystemTrayHandle {
+            Ok(Ok(thread_id)) => Some(SystemTray {
+                handle: SystemTrayHandle {
                     thread_id,
                     join_handle,
                 },
-                command_receiver,
-            )),
+                commands,
+            }),
             Ok(Err(error)) => {
                 eprintln!("Failed to initialise Windows tray icon: {error}");
                 let _ = join_handle.join();
@@ -215,7 +230,7 @@ mod windows {
     }
 
     fn tray_thread_main(
-        command_sender: mpsc::Sender<TrayCommand>,
+        command_sender: UnboundedSender<TrayCommand>,
         startup_sender: mpsc::SyncSender<Result<u32, String>>,
     ) -> Result<(), String> {
         unsafe {
@@ -256,11 +271,11 @@ mod windows {
         _quick_timers: Submenu,
         _quick_timer_items: Vec<MenuItem>,
         _quit: MenuItem,
-        command_sender: mpsc::Sender<TrayCommand>,
+        command_sender: UnboundedSender<TrayCommand>,
     }
 
     impl WindowsTrayResources {
-        fn new(command_sender: mpsc::Sender<TrayCommand>) -> Result<Self, String> {
+        fn new(command_sender: UnboundedSender<TrayCommand>) -> Result<Self, String> {
             let menu = Menu::new();
             let show_clock = MenuItem::with_id(MENU_ID_SHOW_CLOCK, "Show Clock", true, None);
             let show_alarms = MenuItem::with_id(MENU_ID_SHOW_ALARMS, "Alarms & Timers", true, None);
@@ -310,13 +325,13 @@ mod windows {
                     ..
                 } = event
                 {
-                    let _ = self.command_sender.send(TrayCommand::FocusClock);
+                    let _ = self.command_sender.unbounded_send(TrayCommand::FocusClock);
                 }
             }
 
             while let Ok(event) = MenuEvent::receiver().try_recv() {
                 if let Some(command) = tray_command_from_menu_id(event.id.as_ref()) {
-                    let _ = self.command_sender.send(command);
+                    let _ = self.command_sender.unbounded_send(command);
                 }
             }
         }
@@ -392,9 +407,7 @@ mod windows {
 
 #[cfg(not(any(target_os = "linux", target_os = "windows")))]
 mod fallback {
-    use std::sync::mpsc::Receiver;
-
-    use super::TrayCommand;
+    use super::SystemTray;
 
     pub struct SystemTrayHandle;
 
@@ -402,7 +415,7 @@ mod fallback {
         pub fn shutdown(self) {}
     }
 
-    pub fn start_system_tray() -> Option<(SystemTrayHandle, Receiver<TrayCommand>)> {
+    pub fn start_system_tray() -> Option<SystemTray> {
         None
     }
 
@@ -419,6 +432,6 @@ use windows as implementation;
 pub use implementation::HandleType as SystemTrayHandle;
 
 #[cfg_attr(not(any(target_os = "linux", target_os = "windows")), allow(dead_code))]
-pub fn start_system_tray() -> Option<(SystemTrayHandle, std::sync::mpsc::Receiver<TrayCommand>)> {
+pub fn start_system_tray() -> Option<SystemTray> {
     implementation::start_system_tray()
 }

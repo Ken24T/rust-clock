@@ -54,7 +54,7 @@
 - [x] Full colour overrides for face, border, ticks, numerals, hands, centre dot, shadow, and date text
 - [x] Numeral style selection: Arabic, Roman, dots, none
 - [x] Hand style selection: classic, modern, skeleton
-- [ ] Separate dedicated opacity field beyond RGBA theme colours
+- [x] Apply saved clock opacity at startup and when settings change
 
 ### Built-in themes
 
@@ -86,6 +86,7 @@
 - [x] Right-click opens a dedicated settings/control window
 - [x] Theme selection controls
 - [x] Size selection controls
+- [x] Save the renderer choice and show when a restart is needed
 - [x] Date visibility toggle
 - [x] Smooth-seconds toggle
 - [x] Second-hand visibility toggle
@@ -96,6 +97,7 @@
 ### System tray
 
 - [x] Linux tray icon when StatusNotifier support is available
+- [x] Handle Linux and Windows tray commands without idle polling
 - [x] Tray activation focuses the clock
 - [x] Tray menu opens the alarms panel
 - [x] Tray quick-timer actions

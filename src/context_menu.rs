@@ -1,7 +1,7 @@
 //! Right-click context menu for the clock desklet.
 //!
 //! Renders a semi-transparent panel with menu items for theme selection,
-//! size adjustment, display toggles, and quitting.
+//! size adjustment, renderer selection, display toggles, and quitting.
 
 use iced::alignment;
 use iced::widget::{button, center, column, container, row, text};
@@ -9,6 +9,7 @@ use iced::{Element, Fill, Length, Padding};
 
 use crate::alarm::AlarmManager;
 use crate::config::{AppConfig, ClockSizePreset, OPACITY_STEP_PERCENT, SIZE_ADJUST_STEP_PERCENT};
+use crate::renderer::RendererPreference;
 use crate::theme::WindowChrome;
 use crate::Message;
 
@@ -27,17 +28,20 @@ const SIZES: &[(ClockSizePreset, &str)] = &[
 pub struct ContextMenu<'a> {
     config: &'a AppConfig,
     alarm_manager: &'a AlarmManager,
+    renderer_label: &'static str,
 }
 
 impl<'a> ContextMenu<'a> {
     pub fn widget(
         config: &'a AppConfig,
         alarm_manager: &'a AlarmManager,
+        renderer_label: &'static str,
         chrome: WindowChrome,
     ) -> Element<'a, Message> {
         let menu = Self {
             config,
             alarm_manager,
+            renderer_label,
         };
         menu.build(chrome)
     }
@@ -65,24 +69,14 @@ impl<'a> ContextMenu<'a> {
         // -- Theme picker row --
         let theme_label = text("Theme").size(12).color(chrome.muted_text);
 
-        let theme_buttons: Vec<Element<'_, Message>> = THEMES
-            .iter()
-            .map(|name| {
-                let is_active = self.config.theme == *name && self.config.theme_config.is_none();
-                let label = capitalise(name);
-                let btn = button(text(label).size(11).align_x(alignment::Horizontal::Center))
-                    .on_press(Message::SetTheme(name.to_string()))
-                    .padding(Padding::from([2, 6]));
-
-                if is_active {
-                    btn.style(move |theme, status| active_button_style(theme, status, chrome))
-                        .into()
-                } else {
-                    btn.style(move |theme, status| menu_button_style(theme, status, chrome))
-                        .into()
-                }
-            })
-            .collect();
+        let theme_buttons = THEMES.iter().map(|name| {
+            choice_button(
+                capitalise(name),
+                self.config.theme == *name && self.config.theme_config.is_none(),
+                Message::SetTheme(name.to_string()),
+                chrome,
+            )
+        });
 
         let theme_row = column![theme_label, row(theme_buttons).spacing(4)].spacing(2);
 
@@ -114,23 +108,14 @@ impl<'a> ContextMenu<'a> {
         // -- Size picker row --
         let size_label = text("Size").size(12).color(chrome.muted_text);
 
-        let size_buttons: Vec<Element<'_, Message>> = SIZES
-            .iter()
-            .map(|(preset, label)| {
-                let is_active = self.config.active_size_preset() == *preset;
-                let btn = button(text(*label).size(11).align_x(alignment::Horizontal::Center))
-                    .on_press(Message::SetSizePreset(*preset))
-                    .padding(Padding::from([2, 6]));
-
-                if is_active {
-                    btn.style(move |theme, status| active_button_style(theme, status, chrome))
-                        .into()
-                } else {
-                    btn.style(move |theme, status| menu_button_style(theme, status, chrome))
-                        .into()
-                }
-            })
-            .collect();
+        let size_buttons = SIZES.iter().map(|(preset, label)| {
+            choice_button(
+                *label,
+                self.config.active_size_preset() == *preset,
+                Message::SetSizePreset(*preset),
+                chrome,
+            )
+        });
 
         let size_row = column![size_label, row(size_buttons).spacing(4)].spacing(2);
 
@@ -165,6 +150,19 @@ impl<'a> ContextMenu<'a> {
         .align_y(alignment::Vertical::Center);
 
         let size_adjust_row = column![size_adjust_label, size_adjust_controls].spacing(2);
+
+        let renderer_label = text(self.renderer_label).size(12).color(chrome.muted_text);
+        let renderer_buttons = RendererPreference::CHOICES
+            .into_iter()
+            .map(|(choice, label)| {
+                choice_button(
+                    label,
+                    self.config.renderer == choice,
+                    Message::SetRenderer(choice),
+                    chrome,
+                )
+            });
+        let renderer_row = column![renderer_label, row(renderer_buttons).spacing(4)].spacing(2);
 
         // -- Toggle items --
         let date_toggle = menu_toggle(
@@ -226,6 +224,7 @@ impl<'a> ContextMenu<'a> {
             opacity_row,
             size_row,
             size_adjust_row,
+            renderer_row,
             date_toggle,
             smooth_toggle,
             seconds_toggle,
@@ -250,6 +249,25 @@ impl<'a> ContextMenu<'a> {
 }
 
 // -- Helper widgets --------------------------------------------------------
+
+fn choice_button<'a>(
+    label: impl text::IntoFragment<'a>,
+    selected: bool,
+    message: Message,
+    chrome: WindowChrome,
+) -> Element<'a, Message> {
+    button(text(label).size(11).align_x(alignment::Horizontal::Center))
+        .on_press(message)
+        .padding(Padding::from([2, 6]))
+        .style(move |theme, status| {
+            if selected {
+                active_button_style(theme, status, chrome)
+            } else {
+                menu_button_style(theme, status, chrome)
+            }
+        })
+        .into()
+}
 
 /// A toggle menu item: label with a check mark indicator.
 fn menu_toggle(

@@ -17,9 +17,11 @@ mod context_menu;
 mod hover_panel;
 mod placement;
 mod platform;
+mod renderer;
 mod theme;
 mod tray;
 
+use iced::futures::{stream, Stream, StreamExt};
 use iced::keyboard;
 use iced::widget::{canvas, operation};
 use iced::{window, Color, Element, Fill, Point, Size, Subscription, Task};
@@ -50,16 +52,19 @@ use config::{AppConfig, ClockSizePreset};
 use context_menu::ContextMenu;
 use placement::{MonitorPlacement, PlacementRecovery};
 use platform::{start_system_tray, SystemTrayHandle, TrayCommand};
+use renderer::{ActiveRenderer, RendererPreference, RendererStartup};
 use theme::window_chrome;
 
 pub fn main() -> iced::Result {
     let config = AppConfig::load();
+    let renderer_startup = RendererStartup::configure(config.renderer);
     iced::daemon(
         move || {
-            let app = ClockApp::new(config.clone());
+            let (app, tray_events) = ClockApp::new(config.clone(), renderer_startup);
             let (_id, open_task) = window::open(main_window_settings(&config));
 
-            (app, open_task.map(|_| Message::ApplyStartupHints))
+            let open_clock = open_task.map(|_| Message::ApplyStartupHints);
+            (app, Task::batch([open_clock, tray_events]))
         },
         ClockApp::update,
         ClockApp::view,
@@ -157,6 +162,7 @@ enum ControlWindowContent {
 struct ClockApp {
     clock_face: ClockFace,
     config: AppConfig,
+    renderer_startup: RendererStartup,
     capabilities: platform::PlatformCapabilities,
     alarm_manager: AlarmManager,
     alarm_form: AlarmForm,
@@ -167,7 +173,6 @@ struct ClockApp {
     hover_target: Option<OverlayHitTarget>,
     hover_window_content: Option<HoverWindowContent>,
     tray_handle: Option<SystemTrayHandle>,
-    tray_receiver: Option<std::sync::mpsc::Receiver<TrayCommand>>,
     last_recovery_snapshot_at: Option<Instant>,
     /// Placement we last asked the window manager to apply to the main window.
     ///
@@ -196,8 +201,10 @@ enum Message {
     HoverWindowOpened(window::Id),
     /// No state change is needed for this event.
     NoOp,
-    /// Poll pending tray actions.
-    PollTrayCommands,
+    /// Restore the main window on tray activation.
+    FocusClock,
+    /// The native tray stopped sending commands.
+    TrayDisconnected,
     /// Left-click: initiate OS-level window drag.
     StartDrag,
     /// Hover detail changed and may need a detached reminder window update.
@@ -218,6 +225,8 @@ enum Message {
     FocusPreviousControl,
     /// Switch to a named theme preset.
     SetTheme(String),
+    /// Save the renderer preference for the next process.
+    SetRenderer(RendererPreference),
     /// Switch to a named clock size preset.
     SetSizePreset(ClockSizePreset),
     /// Adjust size relative to the preset base size.
@@ -287,27 +296,22 @@ enum Message {
 }
 
 impl ClockApp {
-    fn new(config: AppConfig) -> Self {
-        let theme = config.resolved_theme();
+    fn new(config: AppConfig, renderer_startup: RendererStartup) -> (Self, Task<Message>) {
         let capabilities = platform::capabilities();
         let alarm_manager = AlarmManager::load();
-        let (tray_handle, tray_receiver) = if capabilities.system_tray {
-            match start_system_tray() {
-                Some((tray_handle, tray_receiver)) => (Some(tray_handle), Some(tray_receiver)),
-                None => (None, None),
-            }
-        } else {
-            (None, None)
+        let tray = capabilities.system_tray.then(start_system_tray).flatten();
+        let (tray_handle, tray_events) = match tray {
+            Some(tray) => (
+                Some(tray.handle),
+                Task::stream(tray_messages(tray.commands)),
+            ),
+            None => (None, Task::none()),
         };
 
         let mut app = Self {
-            clock_face: ClockFace::new(
-                theme,
-                config.smooth_seconds,
-                config.show_date,
-                config.show_seconds,
-            ),
+            clock_face: ClockFace::from_config(&config),
             config,
+            renderer_startup,
             capabilities,
             alarm_manager,
             alarm_form: AlarmForm::default(),
@@ -318,24 +322,17 @@ impl ClockApp {
             hover_target: None,
             hover_window_content: None,
             tray_handle,
-            tray_receiver,
             last_recovery_snapshot_at: None,
             expected_main_window_move: None,
             placement_recovery: PlacementRecovery::new(platform::monitor_layout()),
         };
         app.sync_clock_face_active_items();
-        app
+        (app, tray_events)
     }
 
     /// Apply the current config to the live clock face.
     fn apply_theme(&mut self) {
-        let theme = self.config.resolved_clock_theme();
-        self.clock_face = ClockFace::new(
-            theme,
-            self.config.smooth_seconds,
-            self.config.show_date,
-            self.config.show_seconds,
-        );
+        self.clock_face.apply_config(&self.config);
         self.sync_clock_face_active_items();
     }
 
@@ -406,14 +403,16 @@ impl ClockApp {
     }
 
     /// Persist config to disk, logging any errors.
-    fn save_config(&self) {
+    fn save_config(&self) -> bool {
         if let Err(e) = self.config.save() {
             eprintln!("Failed to save config: {e}");
             platform::send_notification(
                 "Rust Clock could not save settings",
                 &format!("Settings were not written to disk: {e}"),
             );
+            return false;
         }
+        true
     }
 
     /// True when `point` is the placement we last asked the window manager for.
@@ -720,55 +719,9 @@ impl ClockApp {
         self.sync_clock_face_active_items();
     }
 
-    fn show_alarm_panel_from_tray(&mut self) -> Task<Message> {
-        self.open_control_window(ControlWindowContent::AlarmPanel)
-    }
-
-    fn poll_tray_commands(&mut self) -> Task<Message> {
-        let mut pending_commands = Vec::new();
-        let mut tasks = Vec::new();
-        let mut should_quit = false;
-
-        if let Some(receiver) = &self.tray_receiver {
-            loop {
-                match receiver.try_recv() {
-                    Ok(command) => pending_commands.push(command),
-                    Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        self.tray_receiver = None;
-                        if let Some(tray_handle) = self.tray_handle.take() {
-                            tray_handle.shutdown();
-                        }
-                        break;
-                    }
-                }
-            }
-        }
-
-        for command in pending_commands {
-            match command {
-                TrayCommand::FocusClock => tasks.push(focus_clock_window(self)),
-                TrayCommand::ShowAlarmPanel => {
-                    tasks.push(self.show_alarm_panel_from_tray());
-                }
-                TrayCommand::AddQuickTimer(secs) => {
-                    let label = format_timer_label(secs);
-                    self.alarm_manager.add_timer(label, secs);
-                    self.sync_clock_face_active_items();
-                }
-                TrayCommand::Quit => {
-                    should_quit = true;
-                    break;
-                }
-            }
-        }
-
-        if should_quit {
-            Task::done(Message::Quit)
-        } else if tasks.is_empty() {
-            Task::none()
-        } else {
-            Task::batch(tasks)
+    fn stop_tray(&mut self) {
+        if let Some(handle) = self.tray_handle.take() {
+            handle.shutdown();
         }
     }
 
@@ -854,7 +807,11 @@ impl ClockApp {
                     Task::none()
                 }
             }
-            Message::PollTrayCommands => self.poll_tray_commands(),
+            Message::FocusClock => focus_clock_window(self),
+            Message::TrayDisconnected => {
+                self.stop_tray();
+                Task::none()
+            }
             Message::StartDrag => {
                 self.expected_main_window_move = None;
                 if cfg!(target_os = "linux") {
@@ -941,6 +898,16 @@ impl ClockApp {
                 self.config.theme_config = None;
                 self.apply_theme();
                 self.save_config();
+                Task::none()
+            }
+            Message::SetRenderer(preference) => {
+                let previous = self.config.renderer;
+                if previous != preference {
+                    self.config.renderer = preference;
+                    if !self.save_config() {
+                        self.config.renderer = previous;
+                    }
+                }
                 Task::none()
             }
             Message::SetSizePreset(preset) => {
@@ -1117,9 +1084,7 @@ impl ClockApp {
             Message::Quit => {
                 self.save_config();
                 self.alarm_manager.save_for_shutdown();
-                if let Some(tray_handle) = self.tray_handle.take() {
-                    tray_handle.shutdown();
-                }
+                self.stop_tray();
                 self.control_window = None;
                 self.hover_window = None;
                 self.control_window_content = None;
@@ -1132,7 +1097,13 @@ impl ClockApp {
     }
 
     fn view(&self, window: window::Id) -> Element<'_, Message> {
-        let chrome = window_chrome(&self.config.resolved_theme());
+        let active = self.clock_face.active_renderer();
+        let mut chrome = window_chrome(&self.config.resolved_theme());
+        // Iced 0.14's Tiny Skia shadows paint outside the dirty rectangle,
+        // darkening unchanged areas on every partial panel redraw.
+        if active != Some(ActiveRenderer::Wgpu) {
+            chrome.panel_shadow = Color::TRANSPARENT;
+        }
 
         if Some(window) == self.hover_window {
             if let Some(content) = &self.hover_window_content {
@@ -1145,9 +1116,12 @@ impl ClockApp {
                 Some(ControlWindowContent::AlarmPanel) => {
                     alarm_panel::alarm_panel(&self.alarm_manager, &self.alarm_form, chrome)
                 }
-                Some(ControlWindowContent::Menu) => {
-                    ContextMenu::widget(&self.config, &self.alarm_manager, chrome)
-                }
+                Some(ControlWindowContent::Menu) => ContextMenu::widget(
+                    &self.config,
+                    &self.alarm_manager,
+                    self.renderer_startup.label(self.config.renderer, active),
+                    chrome,
+                ),
                 None => canvas(&self.clock_face).width(Fill).height(Fill).into(),
             }
         } else {
@@ -1180,12 +1154,6 @@ impl ClockApp {
                 STARTUP_HINT_RETRY_INTERVAL_MS,
             ))
             .map(|_| Message::ApplyStartupHints)
-        } else {
-            Subscription::none()
-        };
-        let tray_events = if self.capabilities.system_tray && self.tray_receiver.is_some() {
-            iced::time::every(std::time::Duration::from_millis(150))
-                .map(|_| Message::PollTrayCommands)
         } else {
             Subscription::none()
         };
@@ -1232,7 +1200,6 @@ impl ClockApp {
             startup_hint_retries,
             monitor_checks,
             drag_checks,
-            tray_events,
             window_events,
             keyboard_events,
         ])
@@ -1240,6 +1207,22 @@ impl ClockApp {
 }
 
 // -- Helper functions ------------------------------------------------------
+
+/// Wait for the native tray without waking the UI while the channel is idle.
+/// Quit and disconnection are terminal, even if more commands were queued.
+fn tray_messages(commands: impl Stream<Item = TrayCommand> + Unpin) -> impl Stream<Item = Message> {
+    stream::unfold(Some(commands), |input| async move {
+        let mut commands = input?;
+        let message = match commands.next().await {
+            Some(TrayCommand::FocusClock) => Message::FocusClock,
+            Some(TrayCommand::ShowAlarmPanel) => Message::ShowAlarmPanel,
+            Some(TrayCommand::AddQuickTimer(secs)) => Message::AddQuickTimer(secs),
+            Some(TrayCommand::Quit) => return Some((Message::Quit, None)),
+            None => return Some((Message::TrayDisconnected, None)),
+        };
+        Some((message, Some(commands)))
+    })
+}
 
 /// Bring the main clock window back to a visible, focused state.
 ///
@@ -1295,7 +1278,7 @@ fn saved_anchor(config: &AppConfig) -> Point {
 
 fn control_window_size(content: ControlWindowContent) -> Size {
     match content {
-        ControlWindowContent::Menu => Size::new(300.0, 420.0),
+        ControlWindowContent::Menu => Size::new(300.0, 464.0),
         ControlWindowContent::AlarmPanel => Size::new(300.0, 580.0),
     }
 }
@@ -1549,6 +1532,68 @@ fn format_timer_label(secs: u64) -> String {
 mod tests {
     use super::*;
     use crate::platform::WorkArea;
+    use iced::futures::{channel::mpsc, FutureExt};
+
+    #[test]
+    fn idle_tray_waits_and_delivers_commands_in_order() {
+        let (sender, receiver) = mpsc::unbounded();
+        let mut messages = std::pin::pin!(tray_messages(receiver));
+        assert!(messages.next().now_or_never().is_none());
+
+        sender.unbounded_send(TrayCommand::FocusClock).unwrap();
+        sender.unbounded_send(TrayCommand::ShowAlarmPanel).unwrap();
+        sender
+            .unbounded_send(TrayCommand::AddQuickTimer(300))
+            .unwrap();
+        assert!(matches!(
+            messages.next().now_or_never(),
+            Some(Some(Message::FocusClock))
+        ));
+        assert!(matches!(
+            messages.next().now_or_never(),
+            Some(Some(Message::ShowAlarmPanel))
+        ));
+        assert!(matches!(
+            messages.next().now_or_never(),
+            Some(Some(Message::AddQuickTimer(300)))
+        ));
+        assert!(messages.next().now_or_never().is_none());
+    }
+
+    #[test]
+    fn tray_disconnect_drains_commands_then_finishes_once() {
+        let (sender, receiver) = mpsc::unbounded();
+        sender
+            .unbounded_send(TrayCommand::AddQuickTimer(60))
+            .unwrap();
+        drop(sender);
+        let mut messages = std::pin::pin!(tray_messages(receiver));
+        assert!(matches!(
+            messages.next().now_or_never(),
+            Some(Some(Message::AddQuickTimer(60)))
+        ));
+        assert!(matches!(
+            messages.next().now_or_never(),
+            Some(Some(Message::TrayDisconnected))
+        ));
+        assert!(matches!(messages.next().now_or_never(), Some(None)));
+    }
+
+    #[test]
+    fn tray_quit_ignores_queued_actions_and_releases_the_receiver() {
+        let (sender, receiver) = mpsc::unbounded();
+        sender.unbounded_send(TrayCommand::Quit).unwrap();
+        sender
+            .unbounded_send(TrayCommand::AddQuickTimer(300))
+            .unwrap();
+        let mut messages = std::pin::pin!(tray_messages(receiver));
+        assert!(matches!(
+            messages.next().now_or_never(),
+            Some(Some(Message::Quit))
+        ));
+        assert!(matches!(messages.next().now_or_never(), Some(None)));
+        assert!(sender.is_closed());
+    }
 
     fn monitor(x: f32, y: f32, width: f32, height: f32) -> WorkArea {
         WorkArea {

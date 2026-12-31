@@ -11,6 +11,8 @@ This folder holds supporting documentation for Rust Clock.
 - [platform-boundary-design.md](platform-boundary-design.md): Phase 1 design for platform service boundaries, ownership, fallbacks, and extraction order
 - [clock-face-visibility-plan.md](clock-face-visibility-plan.md): phased plan for showing active alarms and timers directly on the clock face
 - [code-risk-review-2026-04-13.md](code-risk-review-2026-04-13.md): read-only risk review and remediation plan for the `chore/bug-fixes-2` branch
+- [CPU and memory review](performance-review-2026-12-31.md) covers idle
+  redraws, renderer memory, reminders and proposed validation.
 
 ## Structure
 

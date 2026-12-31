@@ -76,15 +76,13 @@ When you choose a theme, the clock updates straight away and saves the change fo
 
 ### Tune Opacity
 
-The settings window also has an `Opacity` control that works independently from the theme preset.
+Use the `Opacity` buttons to adjust the clock from 5% to 100% in steps of
+five percentage points. The change takes effect immediately and stays in
+place when you restart the clock.
 
-That means you can use combinations such as:
-
-- `dark` at `50%` opacity
-- `classic` at `95%` opacity
-- `transparent` at a slightly stronger or lighter opacity than its default look
-
-Opacity changes apply live without closing the settings window.
+At 100%, each part of the clock keeps the opacity set by the theme. At
+50%, the face, hands and markings each use half their usual opacity.
+The settings and alarm panels keep their usual appearance.
 
 ### Change The Size
 
@@ -105,6 +103,28 @@ Examples:
 Rust Clock keeps the size tuning within bounded sane ranges, and the settings window shows the current effective pixel size as feedback.
 
 If you prefer, you can still inspect the resulting size value in the config file, with the effective clock size kept within `50` to `500`.
+
+### Choose A Renderer
+
+Right-click the clock and choose a **Renderer** in Settings.
+
+- **Automatic** lets Rust Clock choose. This is the default for new profiles.
+- **WGPU** uses the graphics processor when available. It can reduce CPU
+  use for larger clocks with smooth seconds.
+- **Tiny Skia** draws on the CPU. It used less memory in our
+  [PIPIN tests](performance-review-2026-12-31.md#smooth-seconds-on-pipin).
+
+The highlighted button shows your saved choice. The heading shows the
+renderer in use. If your preferred renderer cannot start, Rust Clock
+tries the other one.
+
+Changes save immediately. When you see **restart to apply**, choose
+**Quit** and reopen Rust Clock. Closing Settings alone leaves the current
+renderer running.
+
+If the heading includes `ICED_BACKEND`, a launch environment variable took
+priority. Remove it from the launch command or environment to use the saved
+choice on the next launch.
 
 ### Show Or Hide Details
 
@@ -261,6 +281,7 @@ Available top-level settings include:
 - `position`: saved clock position as `[x, y]`
 - `monitor_placement`: optional Linux/X11 section with the monitor name and `right`/`top` offsets in pixels; updated after deliberate dragging
 - `theme`: built-in theme name
+- `renderer` accepts `"automatic"`, `"wgpu"` or `"tiny-skia"`
 - `smooth_seconds`: `true` or `false`
 - `show_date`: `true` or `false`
 - `show_seconds`: `true` or `false`

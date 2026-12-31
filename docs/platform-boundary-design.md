@@ -171,12 +171,18 @@ This file is currently the main place where separation is needed.
 
 ### In `tray.rs`
 
-Current state:
+Linux StatusNotifier callbacks and the Windows tray thread send commands
+through the same asynchronous channel. The Windows thread waits for native
+messages before draining menu and icon events. Other platforms return
+`None`, as does a failed tray start.
 
-- Linux implementation exists
-- non-Linux path is a no-op fallback
-
-This is closer to the desired separation already, but it still needs to be presented as a platform service rather than a Linux-first special case.
+**Design review.** Keep the native handle and command receiver together in
+`SystemTray`. The platform service owns startup and shutdown. Keep the short
+`tray_messages` adapter in `main.rs` alongside the application messages it
+produces. A single Iced task owns the receiver for the tray's lifetime.
+This keeps platform details out of the UI and lets tests exercise idle
+waiting, command order, disconnect and Quit without starting a desktop.
+The existing timer for tracking an active drag serves a separate purpose.
 
 ## Fallback Behaviour Rules
 

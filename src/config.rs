@@ -8,6 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use crate::placement::MonitorPlacement;
+use crate::renderer::RendererPreference;
 use crate::theme::ThemeConfig;
 
 pub const MIN_CLOCK_SIZE: u32 = 50;
@@ -73,6 +74,10 @@ pub struct AppConfig {
     #[serde(default = "default_theme")]
     pub theme: String,
 
+    /// Rendering preference for the next application launch.
+    #[serde(default)]
+    pub renderer: RendererPreference,
+
     /// Enable smooth (~15 fps) second hand sweep.
     #[serde(default = "default_true")]
     pub smooth_seconds: bool,
@@ -123,6 +128,7 @@ impl Default for AppConfig {
             position: None,
             monitor_placement: None,
             theme: default_theme(),
+            renderer: RendererPreference::default(),
             smooth_seconds: true,
             show_date: true,
             show_seconds: true,

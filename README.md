@@ -12,9 +12,9 @@ Rust Clock is an analog clock widget built with Rust and [iced](https://iced.rs)
 - Drag-to-move clock placement with saved position
 - Saved placement clamped back onto the nearest active monitor on restart when displays change
 - Linux monitor-relative placement restored after a display reconnects, without losing the chosen corner during automatic desktop moves
-- Right-click settings window for theme, size, and display toggles
+- Right-click Settings for theme, size, renderer and display options
 - Four built-in themes: Classic, Dark, Minimal, Transparent
-- Separate clock opacity control so any built-in theme can be tuned from subtle transparency to fully opaque
+- Clock opacity saved across restarts for built-in and custom themes
 - Optional custom theme configuration through TOML
 - Preset-based size tuning with Small, Medium, and Large plus bounded relative adjustment
 - Alarm and timer management panel with one-shot and recurring reminders, create/edit/delete controls, and quick presets
@@ -115,6 +115,9 @@ The right-click settings window currently lets you:
 - adjust clock opacity independently of the selected theme
 - choose Small, Medium, or Large size presets
 - fine-tune the selected size preset up or down in bounded 10% steps
+- choose Automatic, WGPU or Tiny Skia under
+  [Renderer](docs/user-guide.md#choose-a-renderer), then quit and reopen
+  Rust Clock to apply the change
 - toggle the date display
 - toggle smooth seconds
 - toggle second-hand visibility
@@ -177,6 +180,7 @@ size_preset = "medium"
 size_adjust_percent = 0
 opacity_percent = 100
 theme = "classic"
+renderer = "automatic"
 smooth_seconds = true
 show_date = true
 show_seconds = true

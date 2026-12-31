@@ -5,7 +5,7 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use winrt_notification::{Duration, Toast};
 
-use crate::tray::{self, SystemTrayHandle, TrayCommand};
+use crate::tray::{self, SystemTray};
 
 use super::{PlatformCapabilities, WorkArea};
 
@@ -65,7 +65,7 @@ pub fn send_notification(summary: &str, body: &str) {
     }
 }
 
-pub fn start_system_tray() -> Option<(SystemTrayHandle, std::sync::mpsc::Receiver<TrayCommand>)> {
+pub fn start_system_tray() -> Option<SystemTray> {
     tray::start_system_tray()
 }
 

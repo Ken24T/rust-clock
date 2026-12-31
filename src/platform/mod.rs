@@ -14,7 +14,7 @@ use windows as implementation;
 
 use iced::{window, Task};
 
-pub use crate::tray::{SystemTrayHandle, TrayCommand};
+pub use crate::tray::{SystemTray, SystemTrayHandle, TrayCommand};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatformCapabilities {
@@ -75,7 +75,7 @@ pub fn send_notification(summary: &str, body: &str) {
     implementation::send_notification(summary, body);
 }
 
-pub fn start_system_tray() -> Option<(SystemTrayHandle, std::sync::mpsc::Receiver<TrayCommand>)> {
+pub fn start_system_tray() -> Option<SystemTray> {
     implementation::start_system_tray()
 }
 
