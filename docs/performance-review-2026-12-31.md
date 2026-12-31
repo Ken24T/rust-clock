@@ -5,8 +5,8 @@
 The original tray woke the UI every 150 ms to check for commands. An idle
 trace recorded 110 canvas draws in 15 seconds while the clock ticked only
 15 times. The follow-up replaced the timer with event-driven delivery and
-evaluated Tiny Skia with a per-process override. The tests below preceded
-the addition of a [renderer preference](#renderer-selection).
+evaluated Tiny Skia with a per-process override. The original comparison
+preceded the addition of a [renderer preference](#renderer-selection).
 
 ## Isolated XWayland tests on PIPIN
 
@@ -132,6 +132,46 @@ were present during the 350 px run and on a separate 180 px relaunch.
 All clocks stayed visible at the requested position, used no swap and
 exited cleanly. A separate six-second check after timing counted 92
 window updates for WGPU and 93 for Tiny Skia at both sizes.
+
+## Hidden second hand on PIPIN
+
+With **Smooth Seconds** on and **Show Seconds** off, clock CPU fell by
+**92.2% with Tiny Skia** and **73.9% with WGPU**. Both renderers returned
+to one window update per second. Memory changed little compared with the
+cost of the renderer itself. Profiles with smoothing off already
+used the one-second tick.
+
+| Renderer | Build | CPU % | 15 s range | RSS MiB | PSS MiB | Updates / 6 s |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Tiny Skia | Before | 3.587 | 3.49–3.66 | 18.38 | 13.49 | 93 |
+| Tiny Skia | After | 0.280 | 0.27–0.28 | 17.75 | 12.86 | 6 |
+| WGPU | Before | 4.218 | 4.17–4.25 | 211.51 | 128.64 | 93 |
+| WGPU | After | 1.102 | 1.07–1.15 | 208.93 | 126.25 | 6 |
+
+The baseline matched the installed release and the sources at `c8fe121`.
+The candidate changed the tick interval in the subscription. Each run used
+the same 180 px Transparent face, date visible, full opacity and no reminders.
+Each renderer used identical settings before and after. Tiny Skia ran
+the baseline first and WGPU ran the candidate first.
+
+One clock at a time ran on a private headless Wayland compositor with
+its own XWayland server, session bus, tray and disposable home. After
+34 seconds of startup time, each run measured 45 seconds of process CPU
+as a percentage of one core. Memory figures are medians of 46 readings,
+one second apart. The three intervals per build are consecutive samples
+of one process. Small memory differences may reflect run-to-run variation.
+
+The update count comes from XDamage after timing. In both fixed builds,
+showing seconds produced 61 updates over four seconds. Hiding the hand
+again produced six updates over four seconds including the transition.
+Smoothing stayed enabled across both changes and a clean quit. A separate
+isolated check fired a fixed alarm and a timer once each within a second
+of their targets with the hand hidden.
+
+The Tiny Skia candidate logged one window hint warning at launch. The
+clock stayed at its requested position throughout the timed run. A fresh
+launch confirmed the window type and all four requested desktop states
+after the normal retries.
 
 ## Side-by-side rendering on PIPIN
 
@@ -283,12 +323,15 @@ throughout and measures the change in command delivery.
    The task drains queued commands in order and ends on Quit or disconnect.
    The [platform design](platform-boundary-design.md#in-trayrs) records
    the ownership and testing decisions.
-2. **Limit the faster timer to visible smooth seconds.** In
-   [the subscription](../src/main.rs), use `smooth_seconds && show_seconds`
-   for the fast tick. The [hands](../src/clock_face/drawing.rs) use
-   fractional seconds only for a visible second hand. Keep the normal
-   one-second tick and stored preference when hidden. This helps users
-   with smoothing enabled. It cannot explain the observed desktop baseline.
+2. **Fast tick limited to visible smooth seconds.** The
+   [subscription](../src/main.rs) now requests a frame every 67 ms only
+   when both `smooth_seconds` and `show_seconds` are enabled. Only the
+   [sweeping hand](../src/clock_face/drawing.rs) uses fractional seconds.
+   Hiding it keeps the one-second tick and the saved smoothing preference.
+   **Design review.** Keep the interval decision beside the subscriptions
+   in `main.rs`. A pure helper lets the test cover all four combinations
+   without a desktop, tray or alarm store. The alarm and monitor checks
+   retain their existing code paths.
 3. **Renderer selection implemented.** WGPU used less CPU for the animated
    Classic face at 350 px. Compare sizes within each theme, repeat with
    fractional scaling and check hover and monitor hotplug before considering

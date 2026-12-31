@@ -1130,12 +1130,7 @@ impl ClockApp {
     }
 
     fn subscription(&self) -> Subscription<Message> {
-        let tick_interval = if self.config.smooth_seconds {
-            std::time::Duration::from_millis(SMOOTH_SECONDS_INTERVAL_MS) // ~15 fps
-        } else {
-            std::time::Duration::from_secs(1)
-        };
-        let tick = iced::time::every(tick_interval).map(|_| Message::Tick);
+        let tick = iced::time::every(clock_tick_interval(&self.config)).map(|_| Message::Tick);
         let monitor_checks = if cfg!(target_os = "linux") {
             iced::time::every(std::time::Duration::from_secs(2))
                 .map(|_| Message::CheckMonitorLayout)
@@ -1207,6 +1202,16 @@ impl ClockApp {
 }
 
 // -- Helper functions ------------------------------------------------------
+
+/// Only a visible sweeping hand needs subsecond frames. Alarms and the
+/// remaining hands still need a tick every second when it is hidden.
+fn clock_tick_interval(config: &AppConfig) -> std::time::Duration {
+    if config.show_seconds && config.smooth_seconds {
+        std::time::Duration::from_millis(SMOOTH_SECONDS_INTERVAL_MS)
+    } else {
+        std::time::Duration::from_secs(1)
+    }
+}
 
 /// Wait for the native tray without waking the UI while the channel is idle.
 /// Quit and disconnection are terminal, even if more commands were queued.
@@ -1533,6 +1538,27 @@ mod tests {
     use super::*;
     use crate::platform::WorkArea;
     use iced::futures::{channel::mpsc, FutureExt};
+
+    #[test]
+    fn only_a_visible_smooth_second_hand_uses_the_fast_tick() {
+        for (show_seconds, smooth_seconds, millis) in [
+            (false, false, 1000),
+            (false, true, 1000),
+            (true, false, 1000),
+            (true, true, 67),
+        ] {
+            let config = AppConfig {
+                show_seconds,
+                smooth_seconds,
+                ..AppConfig::default()
+            };
+            assert_eq!(
+                clock_tick_interval(&config),
+                std::time::Duration::from_millis(millis),
+                "show_seconds={show_seconds}, smooth_seconds={smooth_seconds}"
+            );
+        }
+    }
 
     #[test]
     fn idle_tray_waits_and_delivers_commands_in_order() {

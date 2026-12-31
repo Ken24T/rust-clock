@@ -34,7 +34,7 @@
 
 ### 1b — Rendering polish
 
-- [x] Smooth second-hand mode via high-frequency timer updates
+- [x] Use the fast tick only while the smooth second hand is visible
 - [x] Drop shadow on hands and centre dot
 - [x] Optional weekday and day-of-month display
 - [x] Configurable clock size from `50` to `500`

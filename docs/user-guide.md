@@ -134,7 +134,10 @@ You can turn these on or off from the settings window:
 - Smooth Seconds
 - Show Seconds
 
-`Smooth Seconds` makes the second hand sweep more smoothly instead of stepping once each second.
+`Smooth Seconds` makes the second hand sweep. Turn off `Show Seconds` and
+the clock returns to one update per second for the other hands and alarms.
+The clock remembers your smoothing preference and applies it as soon as
+you show the second hand again.
 
 ### Open Alarms And Timers
 
