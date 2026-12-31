@@ -149,7 +149,7 @@ The following constraints should hold across all slices:
 Normal slice validation should use:
 
 - `cargo fmt -- --check`
-- `cargo clippy -- -D warnings`
+- `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
 - `cargo build`
 

@@ -59,7 +59,7 @@ cargo build                    # Debug build
 cargo run                      # Run in debug mode
 cargo build --release          # Release build for install/deploy/packaging work
 cargo test                     # Run unit tests
-cargo clippy -- -D warnings    # Lint (zero warnings policy)
+cargo clippy --all-targets -- -D warnings  # Lint all targets, including tests
 cargo fmt                      # Format code
 cargo fmt -- --check           # Check formatting without modifying
 pwsh -File .\installer\windows\build-installer.ps1   # Windows installer packaging
@@ -107,7 +107,7 @@ pwsh -File .\installer\windows\build-installer.ps1   # Windows installer packagi
 
 ## Critical Repo Rules
 
-1. `cargo clippy -- -D warnings` must pass before any commit.
+1. `cargo clippy --all-targets -- -D warnings` must pass before any commit.
 2. `cargo test` must pass before any SHIP or handover checkpoint.
 3. Use Australian English in user-facing text and comments.
 4. Keep `Cargo.toml` version and shipped tags aligned.

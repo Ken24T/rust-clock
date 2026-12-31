@@ -200,7 +200,7 @@ To reduce regression risk while working from Windows:
 Unless explicitly overridden for packaging, installation, or deployment work, the standard validation set for this cross-platform effort is:
 
 - `cargo fmt -- --check`
-- `cargo clippy -- -D warnings`
+- `cargo clippy --all-targets -- -D warnings`
 - `cargo test`
 - `cargo build`
 

@@ -50,7 +50,7 @@ cargo build
 cargo run
 cargo build --release
 cargo test
-cargo clippy -- -D warnings
+cargo clippy --all-targets -- -D warnings
 ```
 
 For interactive review runs, prefer:
