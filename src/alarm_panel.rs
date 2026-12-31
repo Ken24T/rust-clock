@@ -142,13 +142,13 @@ pub fn alarm_panel<'a>(
     let summary_row: Vec<Element<'_, Message>> = vec![
         text("Reminders").size(12).color(chrome.muted_text).into(),
         reminder_count_chip("Running", running.len(), false, chrome),
-        reminder_count_chip("Paused", paused.len(), true, chrome),
+        reminder_count_chip("Paused", manager.paused_count(), true, chrome),
         reminder_count_chip("Done", done.len(), true, chrome),
     ];
 
     let mut action_row: Vec<Element<'_, Message>> = Vec::new();
 
-    if manager.paused_count() > 0 {
+    if paused.iter().any(|alarm| alarm.can_resume()) {
         action_row.push(
             button(
                 text("Resume All")
@@ -585,27 +585,30 @@ fn alarm_row<'a>(alarm: &'a Alarm, chrome: WindowChrome) -> Element<'a, Message>
         }
     }
 
-    let toggle_btn: Element<'_, Message> = if alarm.can_resume() {
-        button(
+    let actions = if alarm.can_resume() {
+        row![button(
             text("Resume")
                 .size(9)
                 .align_x(alignment::Horizontal::Center),
         )
         .on_press(Message::ResumeAlarm(alarm.id))
         .padding(Padding::from([1, 4]))
-        .style(move |theme, status| active_mode_style(theme, status, chrome))
-        .into()
+        .style(move |theme, status| active_mode_style(theme, status, chrome))]
+    } else if alarm.is_paused() {
+        row![]
     } else if alarm.can_pause(chrono::Local::now()) {
-        button(text("Pause").size(9).align_x(alignment::Horizontal::Center))
-            .on_press(Message::PauseAlarm(alarm.id))
-            .padding(Padding::from([1, 4]))
-            .style(move |theme, status| preset_button_style(theme, status, chrome))
-            .into()
+        row![
+            button(text("Pause").size(9).align_x(alignment::Horizontal::Center))
+                .on_press(Message::PauseAlarm(alarm.id))
+                .padding(Padding::from([1, 4]))
+                .style(move |theme, status| preset_button_style(theme, status, chrome))
+        ]
     } else {
-        button(text("Done").size(9).align_x(alignment::Horizontal::Center))
-            .padding(Padding::from([1, 4]))
-            .style(move |theme, status| close_button_style(theme, status, chrome))
-            .into()
+        row![
+            button(text("Done").size(9).align_x(alignment::Horizontal::Center))
+                .padding(Padding::from([1, 4]))
+                .style(move |theme, status| close_button_style(theme, status, chrome))
+        ]
     };
 
     let edit_btn = button(text("✎").size(10).align_x(alignment::Horizontal::Center))
@@ -619,7 +622,7 @@ fn alarm_row<'a>(alarm: &'a Alarm, chrome: WindowChrome) -> Element<'a, Message>
         .style(move |theme, status| delete_button_style(theme, status, chrome));
 
     let info_col = column(info_items).spacing(1);
-    let btn_col = row![toggle_btn, edit_btn, delete_btn].spacing(2);
+    let btn_col = actions.push(edit_btn).push(delete_btn).spacing(2);
 
     container(row![info_col, btn_col].spacing(6))
         .padding(Padding::from([3, 6]))

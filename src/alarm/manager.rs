@@ -81,29 +81,7 @@ impl AlarmManager {
         }
         match fs::read_to_string(&path) {
             Ok(contents) => match toml::from_str::<AlarmFile>(&contents) {
-                Ok(file) => {
-                    let mut manager = Self { alarms: file.alarm };
-
-                    let resumed_at = Local::now();
-                    let mut changed = false;
-
-                    for alarm in &mut manager.alarms {
-                        if alarm.restore_from_restart_snapshot(resumed_at) {
-                            changed = true;
-                            continue;
-                        }
-
-                        if let Some(suspended_at) = file.suspended_at {
-                            changed |= alarm.resume_after_restart(suspended_at, resumed_at);
-                        }
-                    }
-
-                    if changed {
-                        manager.save();
-                    }
-
-                    manager
-                }
+                Ok(file) => Self::from_file(file, Local::now()),
                 Err(e) => {
                     eprintln!("Failed to parse alarms at {}: {e}", path.display());
                     Self::backup_corrupted_file(&path);
@@ -115,6 +93,25 @@ impl AlarmManager {
                 Self::default()
             }
         }
+    }
+
+    fn from_file(file: AlarmFile, resumed_at: chrono::DateTime<Local>) -> Self {
+        let mut manager = Self { alarms: file.alarm };
+        let mut changed = false;
+        for alarm in &mut manager.alarms {
+            if !alarm.validate_interval(resumed_at) {
+                continue;
+            }
+            if alarm.restore_from_restart_snapshot(resumed_at) {
+                changed = true;
+            } else if let Some(suspended_at) = file.suspended_at {
+                changed |= alarm.resume_after_restart(suspended_at, resumed_at);
+            }
+        }
+        if changed {
+            manager.save();
+        }
+        manager
     }
 
     /// Attempt to preserve a corrupted alarms file for manual recovery.
@@ -231,7 +228,8 @@ impl AlarmManager {
     // -- Mutations ---------------------------------------------------------
 
     /// Add a pre-built alarm.
-    pub fn add(&mut self, alarm: Alarm) {
+    pub fn add(&mut self, mut alarm: Alarm) {
+        alarm.validate_interval(Local::now());
         self.alarms.push(alarm);
         self.save();
     }
@@ -254,8 +252,9 @@ impl AlarmManager {
     }
 
     /// Replace an existing alarm (same ID) with updated data.
-    pub fn update(&mut self, updated: Alarm) {
+    pub fn update(&mut self, mut updated: Alarm) {
         if let Some(existing) = self.alarms.iter_mut().find(|a| a.id == updated.id) {
+            updated.validate_interval(Local::now());
             *existing = updated;
             self.save();
         }
@@ -309,7 +308,7 @@ impl AlarmManager {
         changed
     }
 
-    /// Resume all paused reminders and return the number resumed.
+    /// Resume eligible paused reminders and return the number resumed.
     pub fn resume_all_paused(&mut self) -> usize {
         let now = Local::now();
         let mut resumed = 0;
@@ -340,7 +339,10 @@ impl AlarmManager {
     /// One-shot alarms are marked as fired. Recurring alarms are advanced to
     /// their next future target and only fire once per check.
     pub fn check_and_fire(&mut self) -> Vec<Alarm> {
-        let now = Local::now();
+        self.check_and_fire_at(Local::now())
+    }
+
+    fn check_and_fire_at(&mut self, now: chrono::DateTime<Local>) -> Vec<Alarm> {
         let mut fired = Vec::new();
         let mut changed = false;
 
@@ -349,17 +351,18 @@ impl AlarmManager {
                 continue;
             }
 
+            changed = true;
             let emitted = alarm.clone();
-            if alarm.kind.is_recurring() {
-                if !alarm.advance_after_fire(now) {
-                    alarm.fired = true;
+            if !alarm.advance_after_fire(now) {
+                if matches!(alarm.kind, AlarmKind::RepeatingInterval { .. }) {
+                    // Recurring timers ignore the one-shot fired flag.
+                    alarm.suppress_interval();
+                    continue;
                 }
-            } else {
                 alarm.fired = true;
             }
 
             fired.push(emitted);
-            changed = true;
         }
 
         if changed {
@@ -373,6 +376,7 @@ impl AlarmManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::alarm::{AlarmForm, PausedState};
     use chrono::Duration;
 
     #[test]
@@ -422,6 +426,151 @@ mod tests {
         assert_eq!(mgr.active_count(), 1);
         assert!(!mgr.alarms[0].fired);
         assert!(mgr.alarms[0].kind.target() > Local::now());
+    }
+
+    #[test]
+    fn missed_intervals_emit_once_then_resume_on_the_original_schedule() {
+        let first = Local::now();
+        let now = first + Duration::seconds(5_000_000_003);
+        let mut manager = AlarmManager::default();
+        for interval_secs in [1, 10] {
+            manager.add(Alarm::new(
+                "Overdue",
+                AlarmKind::RepeatingInterval {
+                    interval_secs,
+                    next_target: first,
+                },
+                AlertAction::Both,
+            ));
+        }
+
+        let fired = manager.check_and_fire_at(now);
+        assert_eq!(fired.len(), 2);
+        assert!(fired.iter().all(|timer| timer.kind.target() == first));
+        assert_eq!(manager.all()[0].kind.target(), now + Duration::seconds(1));
+        assert_eq!(manager.all()[1].kind.target(), now + Duration::seconds(7));
+        assert!(manager.check_and_fire_at(now).is_empty());
+        assert_eq!(
+            manager.check_and_fire_at(now + Duration::seconds(1)).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn invalid_saved_interval_stays_editable_and_other_reminders_still_fire() {
+        let contents = r#"
+            [[alarm]]
+            id = "00000000-0000-4000-8000-000000000001"
+            label = "Broken"
+            [alarm.kind]
+            type = "repeating_interval"
+            interval_secs = 0
+            next_target = 1700000000
+            [alarm.restart_snapshot]
+            type = "countdown"
+            remaining_secs = 9223372036854775807
+
+            [[alarm]]
+            id = "00000000-0000-4000-8000-000000000002"
+            label = "Valid"
+            [alarm.kind]
+            type = "at_time"
+            target = 1700000000
+        "#;
+        let now = chrono::DateTime::from_timestamp(1_700_000_001, 0)
+            .unwrap()
+            .with_timezone(&Local);
+        let mut manager = AlarmManager::from_file(toml::from_str(contents).unwrap(), now);
+        let broken = &manager.all()[0];
+        let id = broken.id;
+        assert_eq!(broken.label, "Broken");
+        assert!(broken.is_paused());
+        assert!(!broken.can_resume());
+        assert!(broken.restart_snapshot.is_none());
+        assert_eq!(manager.active_count(), 1);
+        assert!(!manager.resume(id));
+        assert_eq!(manager.resume_all_paused(), 0);
+        let fired = manager.check_and_fire_at(now);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].label, "Valid");
+        assert!(manager.check_and_fire_at(now).is_empty());
+        assert!(!manager.has_live_restartable_reminders());
+
+        let mut form = AlarmForm::default();
+        form.populate_from(manager.get(id).unwrap());
+        assert!(!form.can_submit());
+        form.timer_cadence_minutes = "1".into();
+        let mut repaired = Alarm::new(
+            form.label.clone(),
+            form.timer_kind().unwrap(),
+            AlertAction::Both,
+        );
+        repaired.id = form.editing.unwrap();
+        let due = repaired.kind.target();
+        manager.update(repaired);
+        assert_eq!(manager.check_and_fire_at(due)[0].id, id);
+        assert_eq!(
+            manager.get(id).unwrap().kind.target(),
+            due + Duration::minutes(1)
+        );
+    }
+
+    #[test]
+    fn restart_and_resume_all_skip_unusable_intervals_and_countdowns() {
+        let now = Local::now();
+        let mut file = AlarmFile {
+            suspended_at: Some(now - Duration::hours(1)),
+            ..AlarmFile::default()
+        };
+        for (interval_secs, remaining) in [
+            (i64::MAX as u64, None),
+            (60, Some(i64::MAX)),
+            (60, Some(30)),
+            (60, None),
+        ] {
+            let mut alarm = Alarm::new(
+                "Timer",
+                AlarmKind::RepeatingInterval {
+                    interval_secs,
+                    next_target: now - Duration::hours(2),
+                },
+                AlertAction::Both,
+            );
+            alarm.paused =
+                remaining.map(|remaining_secs| PausedState::Countdown { remaining_secs });
+            file.alarm.push(alarm);
+        }
+        let saved = toml::to_string(&file).unwrap();
+        let mut manager = AlarmManager::from_file(toml::from_str(&saved).unwrap(), now);
+        assert_eq!(manager.paused_count(), 3);
+        assert_eq!(manager.all()[3].kind.target(), now + Duration::minutes(1));
+        assert_eq!(manager.resume_all_paused(), 1);
+        assert!(manager.all()[2].is_live());
+        for timer in &manager.all()[..2] {
+            assert_eq!(timer.remaining_display(), "Edit interval to resume");
+            assert!(!timer.can_resume());
+            assert!(!timer.is_live());
+        }
+    }
+
+    #[test]
+    fn an_unschedulable_interval_cannot_repeatedly_alert() {
+        let now = Local::now();
+        let mut manager = AlarmManager::default();
+        // Bypass add/load validation to check the tick path independently.
+        manager.alarms.push(Alarm::new(
+            "Broken",
+            AlarmKind::RepeatingInterval {
+                interval_secs: 0,
+                next_target: now,
+            },
+            AlertAction::Both,
+        ));
+        assert!(manager.check_and_fire_at(now).is_empty());
+        assert_eq!(manager.paused_count(), 1);
+        assert!(manager
+            .check_and_fire_at(now + Duration::seconds(1))
+            .is_empty());
     }
 
     #[test]

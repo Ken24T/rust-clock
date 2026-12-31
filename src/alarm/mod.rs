@@ -8,6 +8,7 @@
 //!
 //! Each alarm can trigger audio playback, a desktop notification, or both.
 
+mod interval;
 mod manager;
 mod sound;
 
@@ -281,14 +282,28 @@ impl AlarmForm {
         }
     }
 
+    /// Use the same checked conversion for the Add/Save button and submission.
+    pub fn timer_kind(&self) -> Option<AlarmKind> {
+        let input = match self.timer_repeat {
+            TimerRepeatMode::Once => &self.timer_minutes,
+            TimerRepeatMode::Repeating => &self.timer_cadence_minutes,
+        };
+        let seconds = parse_positive_u64(input)?.checked_mul(60)?;
+        match self.timer_repeat {
+            TimerRepeatMode::Once => Some(AlarmKind::Timer {
+                duration_secs: seconds,
+                target: interval::deadline(Local::now(), seconds)?,
+            }),
+            TimerRepeatMode::Repeating => Some(AlarmKind::RepeatingInterval {
+                interval_secs: seconds,
+                next_target: interval::first_target(Local::now(), seconds, seconds)?,
+            }),
+        }
+    }
+
     pub fn can_submit(&self) -> bool {
         match self.mode {
-            AlarmFormMode::Timer => match self.timer_repeat {
-                TimerRepeatMode::Once => parse_positive_u64(&self.timer_minutes).is_some(),
-                TimerRepeatMode::Repeating => {
-                    parse_positive_u64(&self.timer_cadence_minutes).is_some()
-                }
-            },
+            AlarmFormMode::Timer => self.timer_kind().is_some(),
             AlarmFormMode::Alarm => {
                 NaiveTime::parse_from_str(self.alarm_time.trim(), "%H:%M").is_ok()
                     && match self.alarm_repeat {
@@ -449,7 +464,7 @@ pub enum AlertAction {
 pub enum PausedState {
     /// Countdown-style reminders store the remaining time when paused.
     Countdown { remaining_secs: i64 },
-    /// Clock-time reminders simply suppress firing until resumed.
+    /// Clock-time reminders wait for resume. Invalid intervals wait for an edit.
     Suppressed,
 }
 
@@ -718,10 +733,10 @@ impl AlarmKind {
                 interval_secs,
                 next_target,
             } => {
-                let step = Duration::seconds(*interval_secs as i64);
-                while *next_target <= now {
-                    *next_target += step;
-                }
+                let Some(next) = interval::next_target(*next_target, *interval_secs, now) else {
+                    return false;
+                };
+                *next_target = next;
                 true
             }
             Self::RepeatingSchedule {
@@ -784,7 +799,7 @@ pub struct Alarm {
     /// Optional message shown in the notification when the alarm fires.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    /// Whether the reminder is temporarily paused by the user.
+    /// A user pause or a repeating timer that needs a valid interval.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<PausedState>,
     /// Persisted live countdown state used to restore timers after restart.
@@ -866,7 +881,13 @@ impl Alarm {
     }
 
     pub fn can_resume(&self) -> bool {
-        self.is_paused()
+        match self.paused {
+            Some(PausedState::Countdown { .. }) => self.enabled,
+            Some(PausedState::Suppressed) => {
+                self.enabled && !matches!(self.kind, AlarmKind::RepeatingInterval { .. })
+            }
+            None => false,
+        }
     }
 
     pub fn pause(&mut self, now: DateTime<Local>) -> bool {
@@ -908,6 +929,9 @@ impl Alarm {
     }
 
     pub fn resume_from_pause(&mut self, resumed_at: DateTime<Local>) -> bool {
+        if !self.can_resume() {
+            return false;
+        }
         let Some(paused) = self.paused.take() else {
             return false;
         };
@@ -924,12 +948,9 @@ impl Alarm {
                     *target = resumed_at + Duration::seconds(remaining_secs);
                 }
             }
-            (
-                AlarmKind::RepeatingInterval { next_target, .. },
-                PausedState::Countdown { remaining_secs },
-            ) => {
-                let next_in = remaining_secs.max(1);
-                *next_target = resumed_at + Duration::seconds(next_in);
+            (AlarmKind::RepeatingInterval { .. }, PausedState::Countdown { remaining_secs }) => {
+                self.restore_interval(resumed_at, remaining_secs.max(1) as u64);
+                return !self.is_paused();
             }
             (AlarmKind::AtTime { target }, PausedState::Suppressed) => {
                 if self.fired {
@@ -1006,12 +1027,11 @@ impl Alarm {
             } => {
                 let remaining = (*next_target - paused_at).num_seconds();
                 let next_in = if remaining > 0 {
-                    remaining
+                    remaining as u64
                 } else {
-                    *interval_secs as i64
+                    *interval_secs
                 };
-
-                *next_target = resumed_at + Duration::seconds(next_in);
+                self.restore_interval(resumed_at, next_in);
                 true
             }
             AlarmKind::AtTime { target } => {
@@ -1082,10 +1102,10 @@ impl Alarm {
                 true
             }
             (
-                AlarmKind::RepeatingInterval { next_target, .. },
+                AlarmKind::RepeatingInterval { .. },
                 RestartSnapshot::Countdown { remaining_secs },
             ) => {
-                *next_target = resumed_at + Duration::seconds(remaining_secs.max(1));
+                self.restore_interval(resumed_at, remaining_secs.max(1) as u64);
                 true
             }
             _ => false,
@@ -1167,9 +1187,8 @@ impl PausedState {
                     format!("Paused before {}", target.format("%H:%M"))
                 }
                 AlarmKind::RepeatingSchedule { .. } => "Paused schedule".to_string(),
-                AlarmKind::Timer { .. } | AlarmKind::RepeatingInterval { .. } => {
-                    "Paused".to_string()
-                }
+                AlarmKind::Timer { .. } => "Paused".to_string(),
+                AlarmKind::RepeatingInterval { .. } => "Edit interval to resume".to_string(),
             },
         }
     }

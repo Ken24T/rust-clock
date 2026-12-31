@@ -527,10 +527,10 @@ impl ClockApp {
     /// Parse the alarm form and create or update an alarm.
     fn submit_alarm_form(&mut self) {
         use alarm::{Alarm, AlarmKind, AlertAction, RecurrenceRule};
-        use chrono::{Duration, Local, LocalResult, NaiveTime};
+        use chrono::{Local, LocalResult, NaiveTime};
 
         let form = &self.alarm_form;
-        if !form.can_submit() {
+        if form.mode == AlarmFormMode::Alarm && !form.can_submit() {
             return;
         }
 
@@ -550,51 +550,12 @@ impl ClockApp {
         };
 
         let kind = match form.mode {
-            AlarmFormMode::Timer => match form.timer_repeat {
-                TimerRepeatMode::Once => {
-                    let minutes: u64 = match form.timer_minutes.trim().parse() {
-                        Ok(m) if m > 0 => m,
-                        _ => {
-                            eprintln!("Invalid timer minutes: {}", form.timer_minutes);
-                            return;
-                        }
-                    };
-                    let duration_secs = match minutes.checked_mul(60) {
-                        Some(secs) => secs,
-                        None => {
-                            eprintln!("Timer minutes are too large: {}", form.timer_minutes);
-                            return;
-                        }
-                    };
-                    AlarmKind::from_now(duration_secs)
-                }
-                TimerRepeatMode::Repeating => {
-                    let cadence_minutes: u64 = match form.timer_cadence_minutes.trim().parse() {
-                        Ok(m) if m > 0 => m,
-                        _ => {
-                            eprintln!(
-                                "Invalid timer cadence minutes: {}",
-                                form.timer_cadence_minutes
-                            );
-                            return;
-                        }
-                    };
-                    let interval_secs = match cadence_minutes.checked_mul(60) {
-                        Some(secs) => secs,
-                        None => {
-                            eprintln!(
-                                "Timer cadence minutes are too large: {}",
-                                form.timer_cadence_minutes
-                            );
-                            return;
-                        }
-                    };
-                    AlarmKind::RepeatingInterval {
-                        interval_secs,
-                        next_target: Local::now() + Duration::seconds(interval_secs as i64),
-                    }
-                }
-            },
+            AlarmFormMode::Timer => {
+                let Some(timer) = form.timer_kind() else {
+                    return;
+                };
+                timer
+            }
             AlarmFormMode::Alarm => {
                 let time = match NaiveTime::parse_from_str(form.alarm_time.trim(), "%H:%M") {
                     Ok(t) => t,

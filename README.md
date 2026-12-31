@@ -150,7 +150,10 @@ Paused reminders stay available in the alarms panel for quick resumption, but th
 
 The alarms panel now separates currently running reminders from paused ones and shows compact running/paused counts so it is easier to resume the right item without mixing it into the live list.
 
-If multiple reminders are paused, the panel also offers a `Resume All` action so you can restore the live list in one step.
+After sleep, an overdue repeating timer alerts once and keeps its original
+schedule. `Resume All` skips saved timers marked `Edit interval to resume`.
+To restart one, [edit the timer](docs/user-guide.md#edit-or-remove-a-reminder)
+and save a valid interval.
 
 Likewise, the panel offers `Pause All` for currently running reminders, while reminders that are already done no longer show a misleading pause action.
 

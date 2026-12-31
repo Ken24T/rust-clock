@@ -226,7 +226,12 @@ Countdown timers show how much time was left when paused and resume from that po
 
 Running and paused reminders are shown in separate sections inside the panel so paused items stay manageable without looking like they are still live on the clock face.
 
-If you have several paused reminders, use `Resume All` to move them all back into the running list at once.
+Use `Resume All` to restart all paused reminders that are ready to run.
+
+If a saved repeating timer shows `Edit interval to resume`, its interval
+or remaining time is invalid. The timer stays paused when you select
+`Resume All`. Select `✎`, enter a positive whole number of minutes and
+select `Save` to start it again. Other reminders keep working.
 
 If several reminders are still running, use `Pause All` to pause every eligible reminder together. One-shot reminders that are already done no longer offer a pause action.
 
@@ -238,6 +243,10 @@ When a timer or alarm finishes, Rust Clock currently does two things:
 - it shows a desktop notification
 
 At the moment, the reminder window does not offer separate sound-only or notification-only choices.
+
+If your computer sleeps while Rust Clock is running, a repeating timer
+that missed several intervals alerts once when the clock wakes. Its next
+alert follows the original schedule.
 
 When you quit Rust Clock with `Ctrl+Q` or the tray `Quit` action, the app stops running rather than leaving reminders active in the background. Existing countdown timers and repeating interval timers resume from their remaining time when you start the app again. One-shot alarms that would have fired while the app was closed are marked as missed and do not fire late after restart.
 

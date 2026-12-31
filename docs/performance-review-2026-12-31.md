@@ -366,14 +366,24 @@ throughout and measures the change in command delivery.
    and 4 before adding viewport-based rendering. Verify scrolling, keyboard
    focus and actions in the Running, Paused and Done sections.
 
-### Separate correctness risk
+### Repeating timers after sleep
 
-[Repeating intervals](../src/alarm/mod.rs) advance one step for every missed
-period. A long suspend with a short interval can cause a spike. A loaded
-zero-length interval can prevent the loop from advancing when due.
-Validate intervals on load and skip missed periods with checked arithmetic.
-Test exact boundaries, invalid durations and long sleeps while preserving
-phase and a single firing. This finding comes from source inspection.
+The old clock advanced one interval at a time. In an isolated PIPIN test,
+a due zero-second timer blocked the first tick and a valid alarm in the
+same file. The test stopped the old code after one second.
+
+The [interval calculation](../src/alarm/interval.rs) now counts whole
+periods from the scheduled time and selects the first deadline strictly
+after the current time. A late timer alerts once and stays on schedule.
+For example, a ten-second timer due at 12:00:00 and checked at 12:00:35
+alerts once and is next due at 12:00:40. Calendar alarms still use local
+clock time.
+
+Zero and out-of-range intervals stay paused and editable. With the same
+test file, the valid alarm fired once on the first tick. Neither reminder
+fired on the next tick or after reloading. Regression tests cover exact
+and fractional deadlines, a gap of 5,000,000,003 seconds, invalid recovery
+values, bulk resume and repair through the timer form.
 
 ## Original measurements and follow-up method
 
