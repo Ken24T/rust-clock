@@ -1,19 +1,13 @@
 #!/usr/bin/env node
 
-const fs = require("fs");
-const path = require("path");
 const { captureBranchSnapshots, printPostTriggerStatusReport } = require("./tctbp-status-report");
-const { resolvePolicyPath, resolveRepoRoot } = require("./tctbp-runtime");
 const {
   createTimestamp,
   fail,
   getCurrentBranch,
   getHeadCommit,
-  getReleaseTagPattern,
   getTagsPointingAtHead,
   getWorkingTreeStatus,
-  gitLocalBranchExists,
-  gitRemoteBranchExists,
   gitRemoteTagExists,
   gitRefExists,
   inspectBranchSyncState,
@@ -21,25 +15,19 @@ const {
   logItem,
   logSection,
   printDirtySummary,
-  printSummaryTable,
-  readVersionSource,
+  repoRoot,
   resolveBranchModel,
-  resolveRepoPath,
   resolveTarget,
   runBuildGate,
   runGitCapture,
   runMutableGit,
   runShellCommand,
   runVerificationGates,
-  stepSemVer,
-  stopIfBehindOrDiverged,
-  summariseWorkingTree,
+  stopIfBehindOrDiverged
 } = require("./tctbp-core");
 
-const repoRoot = resolveRepoRoot();
-const policyPath = resolvePolicyPath(repoRoot);
-
 const options = parseArgs(process.argv.slice(2));
+const policy = loadPolicy();
 
 if (options.list) {
   printUsage(0);
@@ -55,19 +43,42 @@ if (!options.docsNoteKind || !options.docsNote) {
   printUsage(1);
 }
 
-const policy = loadPolicy();
 const resolvedTarget = resolveTarget(policy.deploy.targets, options.target);
 
 if (!resolvedTarget) {
   console.error(`Unknown deploy target '${options.target}'.`);
-  printUsage(1, policy);
+  printUsage(1);
 }
 
 main(policy, resolvedTarget, options);
 
+function requiredBranch(key, target) {
+  const branch = target.expectedBranch;
+  if (typeof branch !== "string" || !branch.trim() || branch !== branch.trim()) {
+    fail(`Configure deploy.targets.${key}.expectedBranch in .github/TCTBP.json before deploying.`);
+  }
+  return branch;
+}
+
+function installPlan(key, target) {
+  const { installCommand, installCommands, postDeployChecks = [] } = target;
+  if (installCommand === undefined && installCommands === undefined && !target.postDeployChecks) {
+    return null; // Branch-backed target with no local installation.
+  }
+  const commands = installCommand === undefined ? installCommands : [installCommand];
+  const isCommandList = list => Array.isArray(list) && list.every(item => typeof item === "string" && item.trim());
+  if ((installCommand !== undefined && installCommands !== undefined) ||
+      !isCommandList(commands) || !commands.length || !isCommandList(postDeployChecks)) {
+    fail(`Check deploy.targets.${key} in .github/TCTBP.json. Specify one installCommand or a non-empty installCommands list and valid postDeployChecks.`);
+  }
+  return { commands, checks: postDeployChecks };
+}
+
 function main(config, targetInfo, cliOptions) {
   const { key, target } = targetInfo;
-  const expectedBranch = target.expectedBranch;
+  const expectedBranch = requiredBranch(key, target);
+  const install = installPlan(key, target);
+  const requireSync = config.deploy.requireSyncedBranch || target.requireSyncedBranchBeforeDeployAction;
   const branch = getCurrentBranch();
 
   if (branch === "HEAD") {
@@ -78,10 +89,11 @@ function main(config, targetInfo, cliOptions) {
     fail(`Deploy target '${key}' requires branch '${expectedBranch}', but the current branch is '${branch}'.`);
   }
 
+  const sourceCommit = getHeadCommit();
   const preflightStatus = getWorkingTreeStatus();
   const hasLocalChanges = preflightStatus.length > 0;
 
-  if (hasLocalChanges && target.requireCleanTreeBeforeDeployAction) {
+  if (hasLocalChanges && (config.deploy.requireCleanTree || target.requireCleanTreeBeforeDeployAction)) {
     fail(`Deploy target '${key}' requires a clean working tree before deployment.`);
   }
 
@@ -89,8 +101,6 @@ function main(config, targetInfo, cliOptions) {
   logItem("Branch", branch);
   logItem("Docs impact", `${cliOptions.docsNoteKind === "docs-updated" ? "Docs updated" : "No docs impact"}: ${cliOptions.docsNote}`);
   logItem("Mode", cliOptions.dryRun ? "dry-run" : "live");
-
-  // Storage guards removed for web template — add project-specific guards in TCTBP.json if needed.
 
   const remoteRef = `refs/remotes/origin/${expectedBranch}`;
   const remoteBranchLabel = `origin/${expectedBranch}`;
@@ -101,7 +111,7 @@ function main(config, targetInfo, cliOptions) {
   let remoteState = inspectBranchSyncState(expectedBranch, { remoteExists, localRef: "HEAD" });
 
   stopIfBehindOrDiverged(remoteState, remoteBranchLabel, "Deploy");
-  stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remoteBranchLabel);
+  stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remoteBranchLabel, requireSync);
 
   if (key === "production") {
     const shippedTags = getTagsPointingAtHead(config);
@@ -124,6 +134,10 @@ function main(config, targetInfo, cliOptions) {
 
   runVerificationGates(config, cliOptions.dryRun);
   runBuildGate(config, cliOptions.dryRun);
+
+  if (getCurrentBranch() !== expectedBranch || getHeadCommit() !== sourceCommit) {
+    fail("Deploy stopped because the branch or commit changed during verification or build.");
+  }
 
   if (target.stopIfVerificationOrBuildChangesWorkingTree !== false && !cliOptions.dryRun) {
     const postGateStatus = getWorkingTreeStatus();
@@ -167,7 +181,7 @@ function main(config, targetInfo, cliOptions) {
   remoteExists = gitRefExists(remoteRef);
   remoteState = inspectBranchSyncState(expectedBranch, { remoteExists, localRef: "HEAD" });
   stopIfBehindOrDiverged(remoteState, remoteBranchLabel, "Deploy");
-  stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remoteBranchLabel);
+  stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remoteBranchLabel, requireSync);
 
   if (!remoteExists) {
     if (!target.allowFirstPublishBeforeDeploy) {
@@ -185,13 +199,27 @@ function main(config, targetInfo, cliOptions) {
     console.log(`${remoteBranchLabel} is already up to date; no deploy sync push is needed.`);
   }
 
-  runRuntimePublishStep(config, key, expectedBranch, cliOptions.dryRun);
+  // A release build can outlast the fetched view of origin.
+  if (requireSync && !cliOptions.dryRun) {
+    const live = runGitCapture(
+      ["ls-remote", "--exit-code", "--refs", "origin", `refs/heads/${expectedBranch}`],
+      `Verify ${remoteBranchLabel} before deployment`
+    );
+    if (live.split("\t")[0] !== sourceCommit) {
+      fail(`Deploy stopped because ${remoteBranchLabel} changed during verification or build.`);
+    }
+  }
 
-  logDeployMechanismMessage(key);
-
-  console.log("Post-deploy validation:");
-  for (const item of target.postDeployValidation || []) {
-    console.log(`- ${item}`);
+  if (install) {
+    for (const command of install.commands) {
+      runShellCommand(command, cliOptions.dryRun, `Install ${key}`);
+    }
+    for (const check of install.checks) {
+      runShellCommand(check, cliOptions.dryRun, `Verify ${key}`);
+    }
+  } else {
+    runRuntimePublishStep(config, key, expectedBranch, cliOptions.dryRun);
+    logDeployMechanismMessage(key);
   }
 
   printPostTriggerStatusReport({
@@ -201,17 +229,12 @@ function main(config, targetInfo, cliOptions) {
     currentBranch: getCurrentBranch(),
     branchNames: reportBranches,
     beforeSnapshot: preTriggerSnapshot,
-    branchActions: getDeployStatusActions(config, expectedBranch),
-    extraItems: [
-      {
-        label: "Deploy trigger",
-        value:
-          key === "production"
-            ? "Published shipped main state for the production local platform target"
-            : `Branch-backed local ${key} target via origin/${expectedBranch}`
-      }
-    ],
-    nextSteps: getDeployNextSteps(expectedBranch)
+    branchActions: install
+      ? { [expectedBranch]: `${cliOptions.dryRun ? "Previewed" : "Ran"} ${key}.` }
+      : getDeployStatusActions(config, expectedBranch),
+    extraItems: [{ label: "Deployment source", value: `${remoteBranchLabel} @ ${getHeadCommit()}` }],
+    // Validation notes are manual instructions. Only postDeployChecks are executable.
+    nextSteps: target.postDeployValidation || (install ? [] : getDeployNextSteps(expectedBranch))
   });
 }
 
@@ -247,7 +270,7 @@ function findPublishedReleaseTag(tags) {
   return null;
 }
 
-function stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remoteBranchLabel) {
+function stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remoteBranchLabel, requireSync) {
   if (!remoteExists && !target.allowFirstPublishBeforeDeploy) {
     fail(`Deploy target '${key}' requires an existing ${remoteBranchLabel}.`);
   }
@@ -256,10 +279,7 @@ function stopIfUnpublishedOrAhead(target, key, remoteExists, remoteState, remote
     fail(`Deploy target '${key}' requires ${remoteBranchLabel} to be current before deployment.`);
   }
 
-  if (
-    target.requireSyncedBranchBeforeDeployAction &&
-    (!remoteExists || remoteState.ahead > 0)
-  ) {
+  if (requireSync && (!remoteExists || remoteState.ahead > 0)) {
     fail(`Deploy target '${key}' requires a clean, already-published ${remoteBranchLabel}.`);
   }
 }
@@ -363,20 +383,19 @@ function parseArgs(argv) {
   return parsed;
 }
 
-function printUsage(exitCode, config = null) {
-  const targetList = config ? Object.keys(config.deploy.targets).join("|") : "dev|staging|production";
+function printUsage(exitCode) {
+  const targets = policy.deploy.targets;
+  const targetList = Object.keys(targets).join("|");
   console.log(
     "Usage: node scripts/tctbp-run-deploy.js <" +
       targetList +
       "> [--dry-run] [--docs-updated \"<reason>\" | --no-docs-impact \"<reason>\"] [--allow-dirty-sync] [--checkpoint-before-dirty-sync] [--commit-message \"<message>\"] [--list]"
   );
 
-  if (config) {
-    console.log("Configured targets:");
-    for (const [key, target] of Object.entries(config.deploy.targets)) {
-      const aliases = target.aliases && target.aliases.length > 0 ? ` (aliases: ${target.aliases.join(", ")})` : "";
-      console.log(`- ${key}: branch '${target.expectedBranch}'${aliases}`);
-    }
+  console.log("Configured targets:");
+  for (const [key, target] of Object.entries(targets)) {
+    const aliases = target.aliases && target.aliases.length > 0 ? ` (aliases: ${target.aliases.join(", ")})` : "";
+    console.log(`- ${key}: branch '${requiredBranch(key, target)}'${aliases}`);
   }
 
   process.exit(exitCode);

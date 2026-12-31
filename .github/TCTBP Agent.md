@@ -16,7 +16,11 @@ This agent governs **milestone, checkpointing, shipping, hotfix, sync, promotion
 
 Primary objective: **no code is ever lost** while keeping local and remote repositories in a validated, recoverable state.
 
-This agent is **not** for exploratory coding or refactoring. It is activated only when the user signals a configured TCTBP trigger (for example `ship`, `checkpoint`, `handover`, `resume`, `promote staging`, `promote review`, `hotfix`, `deploy dev`, `run tests`, `ticket create`, `version status`, `rollback`, `release`, or `scaffold`).
+Use this agent when the user signals a configured TCTBP trigger such as
+`ship`, `checkpoint`, `handover`, `resume`, `promote staging`, `hotfix`,
+`deploy linux-user-local`, `run tests`, `ticket create`, `version status`,
+`rollback`, `release` or `scaffold`. Leave exploratory coding and refactoring
+to the default coding agent.
 
 Quick reference: see [TCTBP Cheatsheet.md](TCTBP%20Cheatsheet.md) for the short operator view of triggers, gates, and repo-specific expectations.
 
@@ -357,7 +361,9 @@ Executable path: `node scripts/tctbp-run-promote.js <staging|production> --no-do
 
 **`promote production`** (staging → main):
 
-- Verifies staging, creates a safety snapshot of main, merges staging into main, runs the deletion audit, verifies main. Does NOT push main — `ship` and `deploy production` are separate explicit workflows. Stays on main.
+- Verifies staging, creates a safety snapshot of main, merges staging into
+  main, runs the deletion audit and verifies main. Stays on main without
+  pushing. Shipping and installation require separate explicit requests.
 
 Promotion is a merge workflow, not a deploy workflow. When `branchModel.strategy` is `"simple"`, promote is disabled.
 
@@ -386,23 +392,30 @@ Notes:
 
 ## Deploy Workflow
 
-Trigger: `deploy dev` / `deploy development` / `deploy staging` / `deploy prod` / `deploy production`
+Use `node scripts/tctbp-run-deploy.js --list` to see each target and its
+required branch. Use the explicitly requested target on the intended host.
 
-Purpose: deploy the current environment branch to its mapped runtime environment. Never promotes code between branches.
+| Target | Local action |
+| --- | --- |
+| `linux-user-local` | Install the launcher, binary and desktop entry |
+| `linux-local-runtime` | Install the system binary under `/usr/local/bin` |
+| `windows-installer` | Build a versioned package with Inno Setup |
 
-Executable paths:
+All three require a clean `development` checkout synchronised with
+`origin/development`. Publish approved changes separately. A missing
+`expectedBranch` in `.github/TCTBP.json` blocks the target.
 
-- `node scripts/tctbp-run-deploy.js dev --no-docs-impact "<reason>"`
-- `node scripts/tctbp-run-deploy.js staging --no-docs-impact "<reason>"`
-- `node scripts/tctbp-run-deploy.js production --no-docs-impact "<reason>"`
+The [cheatsheet](TCTBP%20Cheatsheet.md#deploy) includes a preview.
+Dry runs use cached refs and print the commands. Live runs fetch first,
+run the verification gates and release build, then recheck the source
+against live origin before installation. Keep a rollback copy before
+replacing an installation. Review custom desktop entries on the target
+host because the per-user installer regenerates the application menu.
 
-Per-target behaviour:
-
-| Target | Branch | Sync strategy | Can commit? |
-| --- | --- | --- | --- |
-| `dev` | `development` | commit-and-publish-current-branch-when-needed | Yes (with explicit dirty-sync confirmation) |
-| `staging` | `staging` | push-clean-branch-when-needed | No (must already be clean) |
-| `production` | `main` | require-already-published-shipped-branch | No |
+The runner executes the target's `installCommand` or ordered
+`installCommands`, followed by `postDeployChecks`. A failed command stops
+the workflow. Treat `postDeployValidation` as manual follow-up guidance.
+Restart a running clock separately when required to load the new binary.
 
 ---
 

@@ -619,13 +619,16 @@
     "migrationCommand": null,
     "targets": {
       "linux-local-runtime": {
+        "expectedBranch": "development",
         "description": "Install or upgrade the local Linux runtime binary under /usr/local/bin/rust-clock.",
         "installCommand": "sudo install -Dm755 target/release/rust-clock /usr/local/bin/rust-clock",
-        "postDeployValidation": [
+        "postDeployChecks": [
+          "cmp target/release/rust-clock /usr/local/bin/rust-clock",
           "sha256sum target/release/rust-clock /usr/local/bin/rust-clock"
         ]
       },
       "linux-user-local": {
+        "expectedBranch": "development",
         "description": "Install the release binary and desktop entry into the current user's local application paths.",
         "installCommands": [
           "./scripts/install-linux-user-local.sh"
@@ -641,6 +644,7 @@
         ]
       },
       "windows-installer": {
+        "expectedBranch": "development",
         "description": "Build the Windows installer package under dist/windows using Inno Setup.",
         "installCommand": "pwsh -File .\\installer\\windows\\build-installer.ps1",
         "postDeployValidation": [

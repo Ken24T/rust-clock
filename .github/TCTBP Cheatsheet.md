@@ -18,7 +18,7 @@ Use [TCTBP Agent.md](TCTBP%20Agent.md) for the full workflow rules and guard rai
 | resume | `node scripts/tctbp-run-resume.js` | Local sync only |
 | orient | `node scripts/tctbp-run-orient.js` | No |
 | promote | `node scripts/tctbp-run-promote.js <staging\|review\|production>` | Local/remote per target policy |
-| deploy | `node scripts/tctbp-run-deploy.js <dev\|staging\|review\|production>` | Local/remote per target policy |
+| deploy | `node scripts/tctbp-run-deploy.js --list` | Lists local targets |
 | release | `node scripts/tctbp-run-release.js --no-docs-impact "<reason>"` | Full pipeline compose |
 | ticket | `node scripts/tctbp-run-ticket.js <create\|report\|triage> ...` | `create` writes only with `--apply` |
 | branch | `node scripts/tctbp-run-branch.js [new-branch-name]` | Local merge/branch ops |
@@ -34,7 +34,8 @@ Quick safety notes:
 
 - Preview-first workflows: `checkpoint --dry-run`, `publish --dry-run`, `handover --dry-run`, `abort` (default), `rollback` (default), `status --suggest`, `scaffold --dry-run`.
 - Machine-readable status is explicitly non-fetching: `node scripts/tctbp-run-status.js --json --no-fetch`.
-- Remote mutation workflows: `publish`, `handover`, `promote staging`, selected deploy targets, and `ship` on `main`.
+- Remote mutation workflows include `publish`, `handover`, `promote staging`
+  and `ship` on `main`.
 - `rollback` always uses `git revert`, never history rewrite.
 - `scaffold` creates a new directory/project outside the current repo.
 
@@ -173,15 +174,21 @@ Purpose: Explicit merge between environment branches with code-loss prevention g
 
 Executable path: `node scripts/tctbp-run-promote.js <staging|production> --no-docs-impact "<reason>"`
 
-### `deploy dev` / `deploy staging` / `deploy prod` / `deploy production`
+### Deploy
 
-Purpose: Deploy the current environment branch to its mapped runtime environment.
+Start on a clean, published `development` branch. List the targets and
+preview a per-user Linux installation with the following commands.
 
-Executable paths:
+```sh
+node scripts/tctbp-run-deploy.js --list
+node scripts/tctbp-run-deploy.js linux-user-local --dry-run \
+  --no-docs-impact "Preview the existing Linux installation procedure"
+```
 
-- `node scripts/tctbp-run-deploy.js dev --no-docs-impact "<reason>"`
-- `node scripts/tctbp-run-deploy.js staging --no-docs-impact "<reason>"`
-- `node scripts/tctbp-run-deploy.js production --no-docs-impact "<reason>"`
+Remove `--dry-run` for an approved installation on this machine. Supply
+one of `--docs-updated` or `--no-docs-impact` with the actual reason.
+Use `linux-local-runtime` for the system binary or `windows-installer`
+for Windows packaging. See the [deploy workflow](TCTBP%20Agent.md#deploy-workflow).
 
 ### `run tests` / `run lint` / `run build` / `gate test` / `gate lint` / `gate build`
 
@@ -255,7 +262,7 @@ Review docs when the change touches:
 - Need to stop on one machine and resume on another safely: use `handover`, then `resume` on the next machine
 - Need to merge development into staging: use `promote staging`
 - Need to merge staging into main for release: use `promote production`
-- Need to deploy a branch to its environment: use `deploy <dev|staging|production>`
+- To install or package Rust Clock, choose a [deploy target](#deploy).
 - Need a quick repo state check: use `status`
 - Need to recover from partial workflow state: use `abort`
 - Need to undo the last checkpoint: use `rollback`

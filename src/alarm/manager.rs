@@ -63,6 +63,11 @@ impl AlarmManager {
 
     /// Path to the alarms file: `~/.config/rust-clock/alarms.toml`.
     fn file_path() -> Option<PathBuf> {
+        // Deployment runs the unit tests as the user who owns the live alarms.
+        // In-memory firing tests must never load or replace that user's store.
+        if cfg!(test) {
+            return None;
+        }
         ProjectDirs::from("", "", "rust-clock").map(|dirs| dirs.config_dir().join("alarms.toml"))
     }
 
@@ -369,6 +374,11 @@ impl AlarmManager {
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn unit_tests_have_no_personal_alarm_store() {
+        assert!(AlarmManager::file_path().is_none());
+    }
 
     #[test]
     fn add_and_remove_alarm() {

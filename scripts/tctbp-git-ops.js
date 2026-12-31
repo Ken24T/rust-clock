@@ -118,8 +118,9 @@ function runShellCommand(command, dryRun, description, options = {}) {
     fail(`${description} failed: ${result.error.message}`);
   }
 
-  if (typeof result.status === "number" && result.status !== 0) {
-    fail(`${description} failed with exit code ${result.status}.`);
+  if (result.status !== 0) {
+    const reason = result.signal ? `signal ${result.signal}` : `exit code ${result.status}`;
+    fail(`${description} failed with ${reason}.`);
   }
 }
 
